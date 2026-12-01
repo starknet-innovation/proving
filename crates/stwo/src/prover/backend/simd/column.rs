@@ -97,19 +97,22 @@ pub(crate) fn advise_pages<T>(data: &[T], populate: bool) {
         advise_range(start, len, MADV_HUGEPAGE);
     }
     if populate {
-        #[cfg(feature = "parallel")]
-        if len >= 1 << 24 {
-            const HUGE: usize = 1 << 21;
-            let end = start + len;
-            let first = (start + HUGE) & !(HUGE - 1);
-            advise_range(start, first - start, MADV_POPULATE_WRITE);
-            (first..end).step_by(HUGE).collect::<Vec<_>>().into_par_iter().with_max_len(4).for_each(
-                |chunk| advise_range(chunk, HUGE.min(end - chunk), MADV_POPULATE_WRITE),
-            );
-            return;
-        }
-        advise_range(start, len, MADV_POPULATE_WRITE);
+        populate_parallel(start, len, MADV_POPULATE_WRITE);
     }
+}
+
+fn populate_parallel(start: usize, len: usize, advice: core::ffi::c_int) {
+    const CHUNK: usize = 1 << 21;
+    #[cfg(feature = "parallel")]
+    if len >= 8 * CHUNK {
+        let (base, end) = (start & !(CHUNK - 1), start + len);
+        (0..(end - base).div_ceil(CHUNK)).into_par_iter().with_max_len(4).for_each(|i| {
+            let s = (base + i * CHUNK).max(start);
+            advise_range(s, (base + (i + 1) * CHUNK).min(end) - s, advice);
+        });
+        return;
+    }
+    advise_range(start, len, advice);
 }
 
 /// Tells the kernel that the spare capacity of a buffer (the part past its length, which holds
@@ -1071,6 +1074,78 @@ const MAP_ANONYMOUS: core::ffi::c_int = 0x20;
 #[cfg(not(target_os = "linux"))]
 const MAP_ANONYMOUS: core::ffi::c_int = 0x1000;
 
+/// Whole-huge-page blocks come from one reserved range (no mmap/madvise per block, freed ones
+/// emptied by MADV_DONTNEED): no address-space write lock in the hot phases.
+#[cfg(target_os = "linux")]
+const REGION_BYTES: usize = 1 << 38;
+#[cfg(target_os = "linux")]
+static REGION_BASE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static REGION_NEXT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static REGION_STATE: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_os = "linux")]
+fn region_base() -> Option<usize> {
+    const MAP_NORESERVE: core::ffi::c_int = 0x4000;
+    loop {
+        match REGION_STATE.load(Ordering::Acquire) {
+            2 => return Some(REGION_BASE.load(Ordering::Acquire)),
+            3 => return None,
+            0 if REGION_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() => {
+                let mapped = unsafe {
+                    mmap(
+                        std::ptr::null_mut(),
+                        REGION_BYTES + HUGE_PAGE,
+                        PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                        -1,
+                        0,
+                    )
+                };
+                if mapped as isize == -1 {
+                    REGION_STATE.store(3, Ordering::Release);
+                    return None;
+                }
+                let base = (mapped as usize + HUGE_PAGE - 1) & !(HUGE_PAGE - 1);
+                advise_range(base, REGION_BYTES, 14);
+                REGION_BASE.store(base, Ordering::Release);
+                REGION_STATE.store(2, Ordering::Release);
+                return Some(base);
+            }
+            _ => std::hint::spin_loop(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn region_alloc(size: usize) -> Option<usize> {
+    if size % HUGE_PAGE != 0 {
+        return None;
+    }
+    let base = region_base()?;
+    let offset = REGION_NEXT.fetch_add(size, Ordering::Relaxed);
+    (offset + size <= REGION_BYTES).then_some(base + offset)
+}
+#[cfg(not(target_os = "linux"))]
+fn region_alloc(_size: usize) -> Option<usize> {
+    None
+}
+
+unsafe fn release_block(block: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        let base = REGION_BASE.load(Ordering::Acquire);
+        if base != 0 && block >= base && block < base + REGION_BYTES {
+            advise_range(block, size, 4);
+            return;
+        }
+    }
+    unsafe {
+        munmap(block as *mut core::ffi::c_void, size);
+    }
+}
+
 /// The idle blocks, as addresses in per-class slots, and their total size.
 struct LargeBlocks {
     idle: AtomicUsize,
@@ -1192,9 +1267,7 @@ impl LargeBlocks {
             for i in 1..pieces {
                 let piece = block + i * size;
                 if !self.keep_ex(class, piece, false) {
-                    unsafe {
-                        munmap(piece as *mut core::ffi::c_void, size);
-                    }
+                    unsafe { release_block(piece, size) };
                 }
             }
             let mut offset = block + pieces * size;
@@ -1209,9 +1282,7 @@ impl LargeBlocks {
                     _ => false,
                 };
                 if !kept {
-                    unsafe {
-                        munmap(offset as *mut core::ffi::c_void, piece);
-                    }
+                    unsafe { release_block(offset, piece) };
                 }
                 offset += piece;
                 rest -= piece;
@@ -1275,7 +1346,13 @@ unsafe impl GlobalAlloc for LargeBlockCache {
             > LARGE_IDLE_BUDGET.load(Ordering::Relaxed)
             && let Some((block, block_size)) = LARGE_BLOCKS.evict()
         {
-            munmap(block as *mut core::ffi::c_void, block_size);
+            release_block(block, block_size);
+        }
+        if let Some(block) = region_alloc(size) {
+            LARGE_LIVE.fetch_add(size, Ordering::Relaxed);
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            LIVE_ANONYMOUS_BLOCKS.register(block);
+            return block as *mut u8;
         }
         let align = if size >= HUGE_PAGE { HUGE_PAGE } else { 1 };
         let block = if align == HUGE_PAGE {
@@ -1349,7 +1426,7 @@ unsafe impl GlobalAlloc for LargeBlockCache {
         LIVE_ANONYMOUS_BLOCKS.unregister(block as usize);
         LARGE_LIVE.fetch_sub(large_class_size(class), Ordering::Relaxed);
         if !LARGE_BLOCKS.keep(class, block as usize) {
-            munmap(block.cast(), large_class_size(class));
+            release_block(block as usize, large_class_size(class));
         }
     }
 }

@@ -158,21 +158,13 @@ fn prove_to_bytes(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt]
                     .0
                 },
                 || {
-                    rayon::join(
-                        || {
-                            #[cfg(unix)]
-                            stwo::prover::backend::simd::column::trim_heap_now();
-                        },
-                        || {
-                            use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-                            let tree = &**precomputes.circuit_preprocessed_tree;
-                            let twiddles: &stwo::prover::poly::twiddles::TwiddleTree<_> =
-                                &precomputes.twiddles;
-                            tree.polynomials.par_iter().filter(|poly| poly.wants_pair()).for_each(
-                                |poly| {
-                                    let _ = poly.pair(twiddles);
-                                },
-                            );
+                    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+                    let tree = &**precomputes.circuit_preprocessed_tree;
+                    let twiddles: &stwo::prover::poly::twiddles::TwiddleTree<_> =
+                        &precomputes.twiddles;
+                    tree.polynomials.par_iter().filter(|poly| poly.wants_pair()).for_each(
+                        |poly| {
+                            let _ = poly.pair(twiddles);
                         },
                     );
                 },

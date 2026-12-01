@@ -341,13 +341,17 @@ impl<Value: IValue> Context<Value> {
         mark: (usize, [usize; 10]),
         build: impl Fn(&mut Context<Value>, usize) + Sync,
     ) -> bool {
-        let (vars, gates) = self.size_mark();
-        let size = (vars - mark.0, std::array::from_fn(|k| gates[k] - mark.1[k]));
+        let size = self.size_since(mark);
         self.build_pieces(n, Some(size), |context, i| {
             build(context, i);
             vec![]
         })
         .is_some()
+    }
+
+    pub fn size_since(&self, mark: (usize, [usize; 10])) -> (usize, [usize; 10]) {
+        let (vars, gates) = self.size_mark();
+        (vars - mark.0, std::array::from_fn(|k| gates[k] - mark.1[k]))
     }
 
     fn build_pieces(

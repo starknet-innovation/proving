@@ -519,6 +519,19 @@ impl<'a> LeavesPlan<'a> {
         let lifting_indices =
             get_lifting_indices(columns.iter().map(|c| c.data.len()), last_chunk_index);
         let mut byte_count = 0_u64;
+        // A pass whose first chunk's columns are all smaller than its domain hashes that chunk on
+        // the domain of its largest column, as a pass of its own, and lifts the states from there.
+        let lifting_indices = lifting_indices
+            .into_iter()
+            .tuple_windows()
+            .flat_map(|(start, end)| {
+                let split = end - start > N_FELTS_IN_BLAKE_MESSAGE
+                    && columns[start + N_FELTS_IN_BLAKE_MESSAGE - 1].data.len() < columns[end - 1].data.len();
+                [Some(start), split.then_some(start + N_FELTS_IN_BLAKE_MESSAGE)]
+            })
+            .flatten()
+            .chain([last_chunk_index])
+            .collect_vec();
         let passes: Vec<Pass> = lifting_indices
             .into_iter()
             .tuple_windows()

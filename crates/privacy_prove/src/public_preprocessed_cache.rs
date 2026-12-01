@@ -84,11 +84,6 @@ fn matches_metadata(
             .all(|(source, expected)| source.log_size() == expected)
 }
 
-/// Four independent checksums of every row of `source`: the rows, read as M31 values 16 at a
-/// time, run through four Horner chains (one multiplier each), and the 16 lanes of each chain
-/// through another, seeded with the log size. A single changed value always changes every sum;
-/// distinct columns agree on all four with probability about 2^-124. A few times faster than
-/// [`fingerprint`]'s scalar BLAKE2s, which ran beside the Cairo commitment.
 fn row_sums(source: &dyn TraceSource) -> [u32; 4] {
     use stwo::prover::backend::simd::m31::{N_LANES, PackedM31};
     const MULTIPLIERS: [u32; 4] = [0x2545_f491, 0x1b87_3593, 0x5ed2_f2b1, 0x38d2_6a93];

@@ -147,6 +147,21 @@ impl std::ops::Deref for LazyPreprocessedCircuit {
 #[global_allocator]
 static ALLOCATOR: LargeBlockCache = LargeBlockCache;
 
+/// Arena pre-growth per worker (~32 MiB); the first block raises glibc's mmap threshold.
+const ARENA_THRESHOLD_BLOCK: usize = 256 << 10;
+const ARENA_PREMAP_BLOCK: usize = 248 << 10;
+const ARENA_PREMAP_BLOCKS: usize = 130;
+
+/// Grows every worker's malloc arena at setup: no arena mprotect in the hot phases.
+fn premap_arenas() {
+    std::hint::black_box(Vec::<u8>::with_capacity(ARENA_THRESHOLD_BLOCK));
+    rayon::broadcast(|_| {
+        let blocks: Vec<Vec<u8>> =
+            (0..ARENA_PREMAP_BLOCKS).map(|_| Vec::with_capacity(ARENA_PREMAP_BLOCK)).collect();
+        std::hint::black_box(&blocks);
+    });
+}
+
 fn compress_proof(proof_bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(zstd::encode_all(proof_bytes, 3)?)
 }
@@ -206,8 +221,8 @@ pub fn prepare_recursive_prover_precomputes()
     let preprocessed_circuit = Arc::new(LazyPreprocessedCircuit::new());
     let (cairo_verifier_config, twiddles, cairo_preprocessed_trace, cairo_preprocessed_tree) = {
         // The twiddles and the Cairo preprocessed trace are independent as well.
-        let ((cairo_verifier_config, twiddles), cairo_preprocessed_trace) = rayon::join(
-            || {
+        let (((cairo_verifier_config, twiddles), ()), cairo_preprocessed_trace) = rayon::join(
+            || rayon::join(|| {
                 let cairo_verifier_config = get_cairo_verifier_config().map_err(|e| e.to_string());
                 info!("Prepare the twiddles");
                 let twiddles = SimdBackend::precompute_twiddles(
@@ -215,7 +230,7 @@ pub fn prepare_recursive_prover_precomputes()
                 );
                 eprintln!("pvfast-phase setup_twiddles");
                 (cairo_verifier_config, twiddles)
-            },
+            }, premap_arenas),
             || {
                 info!("Prepare the cairo prover preprocessed trace");
                 let cairo_preprocessed_trace = Arc::new(

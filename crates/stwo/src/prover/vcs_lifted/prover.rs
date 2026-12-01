@@ -201,7 +201,9 @@ impl<B: MerkleOpsLifted<H>, H: MerkleHasherLifted> MerkleProverLifted<B, H> {
             let prev_layer_level = max_log_size - (layer_log_size + 1);
             let prev_layer_hash_at = |index: usize| {
                 if prev_layer_level < n_omitted_layers {
-                    omitted_layers[prev_layer_level][&index]
+                    let shift = n_omitted_layers - prev_layer_level;
+                    let block = omitted_layers.0.binary_search(&(index >> shift)).unwrap();
+                    omitted_layers.1[block][prev_layer_level].at(index & ((1 << shift) - 1))
                 } else {
                     prev_layer_hashes.at(index)
                 }
@@ -240,38 +242,33 @@ impl<B: MerkleOpsLifted<H>, H: MerkleHasherLifted> MerkleProverLifted<B, H> {
     /// Recomputes, for every layer that the commitment left empty (see
     /// [`MerkleOpsLifted::build_layers_sparse`]), the hashes that the decommitment of the sorted
     /// and deduplicated `query_positions` reads: both children of every node on a query's path.
-    /// Entry `level` of the result maps the positions of the layer `level` above the leaves.
     fn recompute_omitted_layers(
         &self,
         query_positions: &[usize],
         leaf_hashes: impl Fn(&[usize]) -> Vec<H::Hash>,
-    ) -> Vec<HashMap<usize, H::Hash>> {
+    ) -> (Vec<usize>, Vec<Vec<Col<B, H::Hash>>>) {
         let n_omitted = self.layers.iter().rev().take_while(|layer| layer.is_empty()).count();
         if n_omitted == 0 || query_positions.is_empty() {
-            return vec![];
+            return (vec![], vec![]);
         }
         // The leaves that the recomputation starts from: for every query, the aligned block of
         // `1 << n_omitted` leaves around it, which holds the sibling of every node on the query's
         // path through the omitted layers.
         let leaf_positions = self.omitted_leaf_positions(query_positions);
         let leaves = leaf_hashes(&leaf_positions);
-        let mut layers: Vec<HashMap<usize, H::Hash>> =
-            vec![HashMap::from_iter(leaf_positions.iter().copied().zip(leaves))];
-        for level in 1..n_omitted {
-            let prev = &layers[level - 1];
-            let nodes = prev
-                .keys()
-                .map(|position| position >> 1)
-                .sorted()
-                .dedup()
-                .map(|position| {
-                    let children = (prev[&(2 * position)], prev[&(2 * position + 1)]);
-                    (position, H::hash_children(children))
-                })
-                .collect();
-            layers.push(nodes);
-        }
-        layers
+        let blocks = leaf_positions.iter().step_by(1 << n_omitted).map(|p| p >> n_omitted).collect_vec();
+        let chunks = leaves.chunks(1 << n_omitted).collect_vec();
+        let layers = parallel_iter!(chunks)
+            .map(|chunk| {
+                let mut layers: Vec<Col<B, H::Hash>> = vec![chunk.iter().copied().collect()];
+                for _ in 1..n_omitted {
+                    let next = B::build_next_layer(layers.last().unwrap());
+                    layers.push(next);
+                }
+                layers
+            })
+            .collect();
+        (blocks, layers)
     }
 
     pub fn root(&self) -> H::Hash {

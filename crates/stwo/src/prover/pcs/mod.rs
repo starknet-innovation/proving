@@ -165,8 +165,8 @@ impl<'a, B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentSchemeProver<'a,
                 };
                 #[cfg(feature = "parallel")]
                 {
-                    use rayon::iter::IntoParallelRefMutIterator;
-                    tree.polynomials.par_iter_mut().for_each(to_coefficients);
+                    use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator};
+                    tree.polynomials.par_iter_mut().with_max_len(1).for_each(to_coefficients);
                 }
                 #[cfg(not(feature = "parallel"))]
                 tree.polynomials.iter_mut().for_each(to_coefficients);
@@ -1161,15 +1161,10 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                     };
                     #[cfg(feature = "parallel")]
                     {
-                        use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator};
-                        coeffs
-                            .par_iter()
-                            .zip(domains.par_iter())
-                            .zip(prefix.par_iter())
-                            .zip(sourced.par_iter())
-                            .zip(evals.par_iter_mut())
-                            .zip(scratch.par_iter_mut())
-                            .for_each(fill);
+                        use rayon::iter::{IndexedParallelIterator, IntoParallelIterator};
+                        let mut items = coeffs.iter().zip(&domains).zip(&prefix).zip(&sourced).zip(evals.iter_mut()).zip(scratch.iter_mut()).collect_vec();
+                        items.sort_by_key(|item| std::cmp::Reverse(item.0.0.0.0.0.as_ref().unwrap().log_size()));
+                        items.into_par_iter().with_max_len(1).for_each(fill);
                     }
                     #[cfg(not(feature = "parallel"))]
                     coeffs
@@ -1574,10 +1569,9 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
             .map(|(rows, _)| &rows[queries.len()..])
             .collect_vec();
         let hashes = B::hash_sampled_leaves(&leaf_columns, &column_chunks, leaf_positions.len());
-        let leaves: HashMap<usize, <MC::H as MerkleHasherLifted>::Hash> =
-            leaf_positions.iter().copied().zip(hashes).collect();
         self.commitment.decommit_from(queries, queried_values, |positions| {
-            positions.iter().map(|position| leaves[position]).collect()
+            assert_eq!(positions, leaf_positions);
+            hashes.clone()
         })
     }
 }

@@ -177,17 +177,14 @@ pub fn decommit_eval_domain_samples<Value: IValue>(
 
     for (trace_idx, root) in roots.iter().enumerate() {
         let data = eval_domain_samples.data_for_trace(trace_idx);
-
         let mut query_sorter = match opt_column_log_sizes_by_trace.get(&trace_idx) {
             Some(column_log_sizes) => QuerySorter::new(context, column_log_sizes),
             None => QuerySorter::skip_sorting(),
         };
-
         let check_query =
             |context: &mut Context<Value>, query_sorter: &mut QuerySorter, query_idx: usize| {
                 let query_values =
                     data.iter().map(|column_data| column_data[query_idx].clone()).collect_vec();
-
                 let sorted = query_sorter.sort(context, query_values);
                 let leaf = hash_leaf_m31s(context, &sorted);
                 let auth_path = auth_paths.at(trace_idx, query_idx);
@@ -197,10 +194,6 @@ pub fn decommit_eval_domain_samples<Value: IValue>(
         if n_queries == 0 {
             continue;
         }
-        // The first query sorts the columns (the later ones only compare with its order) and
-        // creates the constants the hashing uses; the others are independent of each other and
-        // are built on rayon's workers, then appended in query order (most of the verifier fill's
-        // gates are these leaf hashes and paths, built on one core before).
         let mark = context.size_mark();
         check_query(context, &mut query_sorter, 0);
         let parallel = context.build_in_parallel_sized(n_queries - 1, mark, |context, i| {

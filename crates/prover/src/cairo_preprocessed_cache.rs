@@ -140,46 +140,47 @@ pub fn fingerprint(evals: &[Evaluation]) -> [u8; 32] {
     state.finalize().0
 }
 
-const BASE85_ALPHABET: &[u8; 85] =
-    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
-
-const BASE85_DIGITS: [u8; 256] = {
+/// The digits of base 93: printable ASCII but `#`, so that no `"#` ends the raw strings early.
+const DIGITS: [u8; 256] = {
     let mut digits = [255_u8; 256];
-    let mut digit = 0;
-    while digit < 85 {
-        digits[BASE85_ALPHABET[digit] as usize] = digit as u8;
-        digit += 1;
+    let mut byte = 0x21_usize;
+    while byte < 0x7f {
+        if byte != b'#' as usize {
+            digits[byte] = (byte - 0x21 - (byte > b'#' as usize) as usize) as u8;
+        }
+        byte += 1;
     }
     digits
 };
 
-fn decode_word(encoded: &[u8]) -> Option<[u8; 4]> {
-    let mut value = 0_u64;
+/// 16 base-93 digits, most significant first: 13 little-endian bytes.
+fn decode_group(encoded: &[u8]) -> Option<[u8; 13]> {
+    let mut value = 0_u128;
     for &byte in encoded {
-        let digit = BASE85_DIGITS[byte as usize];
+        let digit = DIGITS[byte as usize];
         if digit == 255 {
             return None;
         }
-        value = value * 85 + digit as u64;
+        value = value * 93 + digit as u128;
     }
-    Some(u32::try_from(value).ok()?.to_le_bytes())
+    (value >> 104 == 0).then(|| value.to_le_bytes()[..13].try_into().unwrap())
 }
 
 fn cached_commitment() -> Option<MerkleProverLifted<SimdBackend, Blake2sMerkleHasher>> {
-    let encoded = data::BOUNDARY_BASE85.as_bytes();
-    if encoded.len() != (40usize << data::BOUNDARY_DEPTH) {
+    let encoded = data::BOUNDARY_B93.as_bytes();
+    let n_bytes = 32usize << data::BOUNDARY_DEPTH;
+    if encoded.len() != n_bytes.div_ceil(13) * 16 {
         return None;
     }
-    let boundary = encoded
-        .par_chunks_exact(40)
-        .map(|chunk| {
-            let mut hash = [0_u8; 32];
-            for (dst, word) in hash.chunks_exact_mut(4).zip(chunk.chunks_exact(5)) {
-                dst.copy_from_slice(&decode_word(word)?);
-            }
-            Some(Blake2sHash(hash))
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let bytes = encoded
+        .par_chunks_exact(16)
+        .map(decode_group)
+        .collect::<Option<Vec<_>>>()?
+        .concat();
+    let boundary = bytes[..n_bytes]
+        .chunks_exact(32)
+        .map(|hash| Blake2sHash(hash.try_into().unwrap()))
+        .collect::<Vec<_>>();
     let mut layers = vec![boundary];
     for _ in 0..data::BOUNDARY_DEPTH {
         layers.push(<SimdBackend as MerkleOpsLifted<Blake2sMerkleHasher>>::build_next_layer(
