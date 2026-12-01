@@ -127,8 +127,9 @@ pub fn fri_decommit<Value: IValue>(
         // the queries (most of the FRI decommitment's gates, built on one core before).
         let n_queries = witness_per_query.len();
         if n_queries > 0 {
+            let mark = context.size_mark();
             check_query(context, 0);
-            if !context.build_in_parallel(n_queries - 1, |context, i| check_query(context, i + 1)) {
+            if !context.build_in_parallel_sized(n_queries - 1, mark, |context, i| check_query(context, i + 1)) {
                 for query_idx in 1..n_queries {
                     check_query(context, query_idx);
                 }

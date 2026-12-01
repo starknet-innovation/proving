@@ -374,6 +374,122 @@ fn qm31_ops_preprocessed_columns(
     (Qm31OpsColumns::from(qm31_ops_columns), qm31_ops_trace_generator)
 }
 
+fn qm31_ops_compact_columns(
+    gates: Qm31OpsGates<'_>,
+    n_vars: usize,
+    multiplicities: &[usize],
+) -> Option<(Vec<CompactColumn>, Qm31OpsTraceGenerator)> {
+    let Qm31OpsGates { add, sub, mul, pointwise_mul, permutation } = gates;
+    let n_permutation_rows =
+        permutation.iter().map(|gate| gate.inputs.len() + gate.outputs.len()).sum::<usize>();
+    let n_binary_rows = add.len() + sub.len() + mul.len() + pointwise_mul.len();
+    let n_rows = n_binary_rows + n_permutation_rows;
+    let mut addresses: [Vec<u32>; 4] = std::array::from_fn(|_| Vec::with_capacity(n_rows));
+    let mut wide = false;
+    let mut push = |columns: &mut [Vec<u32>; 4], values: [usize; 4]| {
+        for (column, value) in columns.iter_mut().zip(values) {
+            wide |= value > u32::MAX as usize;
+            column.push(value as u32);
+        }
+    };
+    let mut flag_runs = [vec![], vec![], vec![], vec![]];
+    let mut row = 0;
+    let binary: [(OpCode, &mut dyn Iterator<Item = (usize, usize, usize)>); 4] = [
+        (OpCode::Add, &mut add.iter().map(|gate| (gate.in0, gate.in1, gate.out))),
+        (OpCode::Sub, &mut sub.iter().map(|gate| (gate.in0, gate.in1, gate.out))),
+        (OpCode::Mul, &mut mul.iter().map(|gate| (gate.in0, gate.in1, gate.out))),
+        (
+            OpCode::PointwiseMul,
+            &mut pointwise_mul.iter().map(|gate| (gate.in0, gate.in1, gate.out)),
+        ),
+    ];
+    for (op_code, gates) in binary {
+        let start = row;
+        for (in0, in1, out) in gates {
+            push(&mut addresses, [in0, in1, out, multiplicities[out]]);
+            row += 1;
+        }
+        flag_runs[op_code as usize].push((start, row));
+    }
+    let qm31_ops_trace_generator = Qm31OpsTraceGenerator { first_permutation_row: row };
+    flag_runs[OpCode::Add as usize].push((row, n_rows));
+    let mut permutation_address = n_vars;
+    for gate in permutation {
+        for (&input, &output) in zip_eq(&gate.inputs, &gate.outputs) {
+            push(&mut addresses, [0, input, permutation_address, 1]);
+            push(&mut addresses, [0, permutation_address, output, multiplicities[output]]);
+        }
+        permutation_address += 1;
+    }
+    if wide {
+        return None;
+    }
+    let flags = flag_runs.into_iter().map(|runs| {
+        let mut words = vec![0_u64; n_rows.div_ceil(64)];
+        for (start, end) in runs {
+            for row in start..end {
+                words[row / 64] |= 1 << (row % 64);
+            }
+        }
+        CompactColumn::Bits { len: n_rows, words }
+    });
+    let addresses = addresses.into_iter().map(compact_narrow);
+    Some((flags.chain(addresses).collect(), qm31_ops_trace_generator))
+}
+
+fn blake_g_gate_compact_columns(
+    blake_g_gate: &[BlakeGGate],
+    multiplicities: &[usize],
+) -> Option<Vec<CompactColumn>> {
+    let mut columns: [Vec<u32>; 11] = std::array::from_fn(|_| Vec::with_capacity(blake_g_gate.len()));
+    let mut wide = false;
+    for BlakeGGate {
+        input_a,
+        input_b,
+        input_c,
+        input_d,
+        input_f0,
+        input_f1,
+        out_a,
+        out_b,
+        out_c,
+        out_d,
+    } in blake_g_gate.iter()
+    {
+        let mult = multiplicities[*out_a];
+        for y in [out_b, out_c, out_d] {
+            assert_eq!(
+                multiplicities[*y], mult,
+                "BlakeGGate output multiplicities must be identical"
+            );
+        }
+        let values = [
+            *input_a, *input_b, *input_c, *input_d, *input_f0, *input_f1, *out_a, *out_b, *out_c,
+            *out_d, mult,
+        ];
+        for (column, value) in columns.iter_mut().zip(values) {
+            wide |= value > u32::MAX as usize;
+            column.push(value as u32);
+        }
+    }
+    if wide {
+        return None;
+    }
+    Some(columns.into_iter().map(compact_narrow).collect())
+}
+
+fn compact_narrow(values: Vec<u32>) -> CompactColumn {
+    if values.iter().all(|&value| value <= 1) {
+        let mut words = vec![0_u64; values.len().div_ceil(64)];
+        for (row, &value) in values.iter().enumerate() {
+            words[row / 64] |= (value as u64) << (row % 64);
+        }
+        CompactColumn::Bits { len: values.len(), words }
+    } else {
+        CompactColumn::Narrow(values)
+    }
+}
+
 /// Adds the preprocessed columns of eq component to the preprocessed trace. If the component
 /// is empty, no columns are added. Preprocessed columns are in the following format:
 /// | in0_address | in1_address |
@@ -960,13 +1076,22 @@ impl PreprocessedCircuit {
             trace
         };
         let (qm31_ops_columns, qm31_ops_trace_generator) = {
-            let (columns, generator) = qm31_ops_preprocessed_columns(
-                Qm31OpsGates { add, sub, mul, pointwise_mul, permutation },
-                *n_vars,
-                multiplicities,
-            );
+            let gates = || Qm31OpsGates { add, sub, mul, pointwise_mul, permutation };
             let mut trace = PreProcessedTrace::default();
-            columns.push_to(&mut trace);
+            let generator = match qm31_ops_compact_columns(gates(), *n_vars, multiplicities) {
+                Some((columns, generator)) => {
+                    for (id, column) in zip_eq(QM31_OPS_COLUMN_IDS.iter().copied(), columns) {
+                        trace.push_compact_column(PreProcessedColumnId { id: id.to_owned() }, column);
+                    }
+                    generator
+                }
+                None => {
+                    let (columns, generator) =
+                        qm31_ops_preprocessed_columns(gates(), *n_vars, multiplicities);
+                    columns.push_to(&mut trace);
+                    generator
+                }
+            };
             (trace, generator)
         };
         let triple_xor_columns = {
@@ -981,7 +1106,14 @@ impl PreprocessedCircuit {
         };
         let blake_g_gate_columns = {
             let mut trace = PreProcessedTrace::default();
-            blake_g_gate_preprocessed_columns(blake_g_gate, multiplicities).push_to(&mut trace);
+            match blake_g_gate_compact_columns(blake_g_gate, multiplicities) {
+                Some(columns) => {
+                    for (id, column) in zip_eq(BLAKE_G_GATE_COLUMN_IDS.iter().copied(), columns) {
+                        trace.push_compact_column(PreProcessedColumnId { id: id.to_owned() }, column);
+                    }
+                }
+                None => blake_g_gate_preprocessed_columns(blake_g_gate, multiplicities).push_to(&mut trace),
+            }
             trace
         };
         // Compact within each joined task, then merge by the original component order.

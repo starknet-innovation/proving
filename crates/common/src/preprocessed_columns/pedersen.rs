@@ -268,7 +268,6 @@ fn create_table_rows(window_bits: usize) -> Vec<SimpleAffinePoint> {
 }
 
 fn rows_to_columns(rows: &[SimpleAffinePoint]) -> [Vec<BaseField>; PEDERSEN_TABLE_N_COLUMNS] {
-    // Each row is converted once, and `get_m31(i)` is `get_limbs()[i]` without the other limbs.
     let felts: Vec<[Felt252; 2]> = rows.into_par_iter().map(|r| [r.x.into(), r.y.into()]).collect();
     // Process each column in parallel.
     let columns_vec: Vec<Vec<BaseField>> = (0..PEDERSEN_TABLE_N_COLUMNS)
@@ -294,7 +293,6 @@ fn rows_to_columns(rows: &[SimpleAffinePoint]) -> [Vec<BaseField>; PEDERSEN_TABL
     })
 }
 
-/// Every column holds the limbs of its coordinate, as when each column converted every row.
 #[test]
 fn rows_to_columns_matches_the_per_column_conversion() {
     let rows = create_table_rows(9);

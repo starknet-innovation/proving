@@ -378,7 +378,6 @@ fn twin_coset_weight_chunk(
         .collect()
 }
 
-/// `∑ weights[w] * values[w]` per lane, reduced as in [`basis_dot`]; exact below 2^30 words.
 fn weighted_dot(weights: &[PackedSecureField], values: &[PackedBaseField]) -> PackedSecureField {
     let low_half = u64x8::splat(0xFFFF_FFFF);
     let modulus = u64x8::splat(u64::from(P));
@@ -411,12 +410,9 @@ fn weighted_dot(weights: &[PackedSecureField], values: &[PackedBaseField]) -> Pa
     PackedSecureField::from_packed_m31s(acc.map(pack))
 }
 
-/// `∑ factors[w] * words[w]` per lane in `[0, P)`: each four exact u64 products are folded
-/// (`hi * 2^31 + lo == hi + lo` mod `P`, < 2^34) into a sum < 2^62 below 2^30 words.
 fn basis_dot(words: &[PackedBaseField], factors: &[SecureField]) -> PackedSecureField {
     let modulus = u64x8::splat(u64::from(P));
     let fold64 = |x: u64x8| (x & modulus) + (x >> 31);
-    // Even and odd u32 lanes as u64 (AVX2 multiplies low halves: no mask).
     let split = |v: PackedBaseField| {
         let w = u64x8::from_array(bytemuck::cast::<PackedBaseField, [u64; 8]>(v));
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -425,7 +421,6 @@ fn basis_dot(words: &[PackedBaseField], factors: &[SecureField]) -> PackedSecure
         let even = w & u64x8::splat(0xFFFF_FFFF);
         [even, w >> 32]
     };
-    // Low halves of `a`'s lanes times `c` (< 2^31).
     let mul32 = |a: u64x8, c: u32| -> u64x8 {
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         unsafe {
@@ -440,7 +435,6 @@ fn basis_dot(words: &[PackedBaseField], factors: &[SecureField]) -> PackedSecure
         }
     };
     let coordinates = |f: &SecureField| [f.0.0.0, f.0.1.0, f.1.0.0, f.1.1.0];
-    // [coordinate][even, odd].
     let mut acc = [[u64x8::splat(0); 2]; 4];
     let mut add_group = |words: [PackedBaseField; 4], factors: [[u32; 4]; 4]| {
         let lanes = words.map(split);
@@ -466,7 +460,6 @@ fn basis_dot(words: &[PackedBaseField], factors: &[SecureField]) -> PackedSecure
         );
     }
     if !word_rest.is_empty() {
-        // Padded with zero words and factors.
         add_group(
             std::array::from_fn(|j| {
                 word_rest.get(j).copied().unwrap_or_else(PackedBaseField::zero)
@@ -474,7 +467,6 @@ fn basis_dot(words: &[PackedBaseField], factors: &[SecureField]) -> PackedSecure
             std::array::from_fn(|j| factor_rest.get(j).map_or([0; 4], coordinates)),
         );
     }
-    // < 2^62 folds to < 2P, then one reduction to [0, P).
     let pack = |[even, odd]: [u64x8; 2]| {
         let packed = fold64(even) | (fold64(odd) << 32);
         let lanes = bytemuck::cast::<[u64; 8], PackedBaseField>(packed.to_array());
@@ -1011,7 +1003,6 @@ impl PolyOps for SimdBackend {
         evaluate_block_into(poly, domain, twiddles, log_block, block, dst)
     }
 
-    /// Several [`Self::evaluate_stripe_into`] stripes in one pass over the coefficients.
     fn evaluate_stripes_into(
         poly: &CircleCoefficients<Self>,
         domain: CircleDomain,
@@ -1029,7 +1020,6 @@ impl PolyOps for SimdBackend {
             Self::copy_block(&full.values, first * len, dst, 0, count * len);
             return;
         }
-        // All of `dst` is written next: map its pages in one call, not a fault per page.
         advise_pages(&dst.data, true);
         let line_twiddles = domain_line_twiddles_from_tree(domain, &twiddles.twiddles);
         let stripe_twiddles = (first..first + count)
@@ -1630,10 +1620,8 @@ pub fn evaluate_rows_from_coefficients(
             };
             for (block, acc) in plan.blocks.iter().zip(acc.iter_mut()) {
                 let lanes = &leaf_lanes[block.leaf * low..(block.leaf + 1) * low];
-                // Zipped with the lanes: no bounds checks.
                 let weights = &block.low_weights[..low];
                 let mut groups = lanes.chunks_exact(4).zip(weights.chunks_exact(4));
-                // Lane 0 has weight one and `split` already masked it: taken as is.
                 let (group, w) = groups.next().unwrap();
                 let mut sum_even = group[0][0];
                 let mut sum_odd = group[0][1];
@@ -2323,7 +2311,6 @@ impl PrefixPlan {
         };
         let sub_twiddles = SimdBackend::subdomain_twiddles(subdomain.half_coset);
         let twiddles = domain_line_twiddles_from_tree(subdomain, &sub_twiddles.itwiddles);
-        // Blocks in target and row order.
         let mut specs: Vec<(usize, usize, usize, &[usize])> = vec![];
         for (target, (stripe, rows)) in targets.iter().enumerate() {
             let mut start = 0;
@@ -2377,7 +2364,6 @@ impl PrefixPlan {
                     own: factors.iter().map(|f| [f[4], f[3], f[2], f[1], f[0]]).collect(),
                 }
         };
-        // Sequential: see `decommit_striped`.
         let mut blocks: Vec<PrefixBlock> = specs.iter().map(make_block).collect();
         drop(twiddles);
         let tile_bits = 6.min(n - low);
@@ -2425,21 +2411,15 @@ impl PrefixPlan {
     }
 }
 
-/// Cached [`RunPlan::get`] results (`None`: use a [`PrefixPlan`]).
 static RUN_PLANS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u64, Option<std::sync::Arc<RunPlan>>>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// A [`PrefixPlan`] for long aligned runs of 2^R rows, which share every factor from the R-th on:
-/// R inverse layers per chunk, then one weighted pass per run folds the rest.
 struct RunPlan {
     sub_twiddles: std::sync::Arc<TwiddleTree<SimdBackend>>,
     subdomain: CircleDomain,
-    /// R, the log size of a run and of a chunk.
     run_bits: u32,
-    /// Per run, its blocks of 32 rows.
     runs: Vec<Vec<RunBlock>>,
-    /// [`fold_weights`] as `[group of 4 chunks][run][chunk]`.
     weights: Vec<u32>,
     scale: BaseField,
 }
@@ -2447,14 +2427,11 @@ struct RunPlan {
 struct RunBlock {
     target: usize,
     rows: std::ops::Range<usize>,
-    /// Factors of layers R - 1 down to 5 (2^R values to 32).
     mid: Vec<BaseField>,
-    /// Each row's own factors, highest first.
     own: Vec<[BaseField; 5]>,
 }
 
 impl RunPlan {
-    /// The cheapest run size's plan, `None` for runs of 32. Cost model: 4 per run, 6 per layer > 5.
     fn get(
         n: u32,
         domain: CircleDomain,
@@ -2474,7 +2451,6 @@ impl RunPlan {
         let run_bits = (PrefixPlan::LOW..=10.min(n - 2))
             .min_by_key(|&r| n_runs(r) * 4 + (r - PrefixPlan::LOW) as usize * 6)
             .unwrap();
-        // Planned outside the lock.
         let plan = (run_bits > PrefixPlan::LOW)
             .then(|| std::sync::Arc::new(Self::new(n, domain, targets, input, run_bits)));
         RUN_PLANS.lock().unwrap().entry(key).or_insert(plan).clone()
@@ -2502,7 +2478,6 @@ impl RunPlan {
                 start += run.len();
             }
         }
-        // A row's factors: y, x, then x doubled.
         let factors_at = |stripe: usize, row: usize| -> Vec<BaseField> {
             let point = domain.at(bit_reverse_index((stripe << n) + row, domain.log_size()));
             let mut x = point.x;
@@ -2530,7 +2505,6 @@ impl RunPlan {
                 });
                 first += block.len();
             }
-            // Layers above R use the run's shared factors.
             let coeffs: Vec<Vec<BaseField>> = (0..n as usize - r)
                 .map(|layer| {
                     twiddles[r - 1 + layer]
@@ -2560,8 +2534,6 @@ impl RunPlan {
     }
 }
 
-/// [`evaluate_from_values`] with a [`RunPlan`]: R inverse layers per chunk, one exact weighted sum
-/// per run, layers R - 1 to 5 per block, the last five per row.
 fn evaluate_from_runs(
     plan: &RunPlan,
     n: u32,
@@ -2569,7 +2541,6 @@ fn evaluate_from_runs(
     targets: &[(usize, Vec<usize>)],
 ) -> Vec<Vec<BaseField>> {
     let r = plan.run_bits as usize;
-    // Folded group sums < 2^36, so a run's < 2^(n - R + 34); the last fold leaves < 2P.
     assert!(n <= 28 && r < n as usize - 1);
     let vecs = 1usize << (r - LOG_N_LANES as usize);
     let n_runs = plan.runs.len();
@@ -2584,7 +2555,6 @@ fn evaluate_from_runs(
         for c in 0..4 {
             let j = group * 4 + c;
             chunk.copy_from_slice(&values[j * vecs..(j + 1) * vecs]);
-            // Layers 0 to 4, two vectors at a time.
             for p in 0..vecs / 2 {
                 let index = j * vecs / 2 + p;
                 let (val0, val1) = ifft::vecwise_ibutterflies(
@@ -2597,7 +2567,6 @@ fn evaluate_from_runs(
                 (chunk[2 * p], chunk[2 * p + 1]) =
                     ifft::simd_ibutterfly(val0, val1, std::simd::u32x16::splat(twiddles[3][index]));
             }
-            // Layers 5 to R - 1 pair vectors `2^(layer - 4)` apart.
             for layer in PrefixPlan::LOW as usize..r {
                 let half = 1usize << (layer - 4);
                 for base in (0..vecs).step_by(2 * half) {
@@ -2619,7 +2588,6 @@ fn evaluate_from_runs(
         for (w, acc) in weights.chunks_exact(4).zip(acc.chunks_exact_mut(2 * vecs)) {
             let w = [0, 1, 2, 3].map(|c| u64x8::splat(u64::from(w[c])));
             for (k, acc) in acc.iter_mut().enumerate() {
-                // The mask makes this a 32x32->64 multiply.
                 let mut sum = (lanes[k] & low_half) * w[0];
                 for c in 1..4 {
                     sum += (lanes[c * 2 * vecs + k] & low_half) * w[c];
@@ -2656,7 +2624,6 @@ fn evaluate_from_runs(
     out
 }
 
-/// [`basis_dot`] equals the reduced sum, for extreme values and partial groups of four.
 #[test]
 fn basis_dot_matches_reduced_sum() {
     use rand::rngs::SmallRng;
@@ -2698,7 +2665,6 @@ fn basis_dot_matches_reduced_sum() {
     assert_eq!(basis_dot(&words, &factors).to_array(), [SecureField::zero(); N_LANES]);
 }
 
-/// [`weighted_dot`] equals the reduced sum, for extreme values and partial groups of four.
 #[test]
 fn weighted_dot_matches_reduced_sum() {
     use rand::rngs::SmallRng;
@@ -2728,7 +2694,6 @@ fn weighted_dot_matches_reduced_sum() {
     }
 }
 
-/// [`RunPlan`] rows (full runs, partial runs, lone rows, several stripes) match the extension.
 #[test]
 fn run_plan_rows_match_the_extension() {
     use rand::rngs::SmallRng;

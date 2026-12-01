@@ -37,10 +37,8 @@ pub fn prove<B: BackendForChannel<MC>, MC: MerkleChannel>(
     Ok(prove_ex(components, channel, commitment_scheme, false)?.proof)
 }
 
-/// [`phase_marker`]'s leg: 0 for Cairo, 1 for the circuit.
 pub static PHASE_LEG: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-/// Prints `pvfast-phase LEG_NAME` to stderr for the evaluator's timing; nothing depends on it.
 pub fn phase_marker(name: &str) {
     let leg = match PHASE_LEG.load(core::sync::atomic::Ordering::Relaxed) {
         0 => "cairo",

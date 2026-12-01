@@ -43,6 +43,7 @@ impl ClaimGenerator {
             verify_instruction_state,
             range_check_20_state,
         );
+        side_by_side! {
         for inputs in sub_component_inputs.verify_instruction {
             add_inputs(verify_instruction_state, &inputs, n_active_rows, 0);
         }
@@ -75,6 +76,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.range_check_20_h {
             add_inputs(range_check_20_state, &inputs, n_active_rows, 7);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

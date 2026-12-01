@@ -258,8 +258,6 @@ pub trait PolyOps: ColumnOps<BaseField> + ColumnOps<SecureField> + Sized {
         unimplemented!("striped extension is not supported by this backend")
     }
 
-    /// Writes stripes `first..first + count` of [`Self::evaluate`]'s output on `domain` (see
-    /// [`Self::evaluate_stripe_into`]), contiguous, into `dst`.
     fn evaluate_stripes_into(
         poly: &CircleCoefficients<Self>,
         domain: CircleDomain,

@@ -47,3 +47,11 @@ pub use crate::witness::fast_deduction::poseidon::{
     PackedPoseidonRoundKeys,
 };
 pub use crate::witness::utils::{HashMap, InputToRow, *};
+
+macro_rules! side_by_side {
+    ($(for $i:ident in $s:ident . $f:ident $b:block)+) => {{
+        let tasks: Vec<Box<dyn FnOnce() + Send + '_>> = vec![$(Box::new(move || for $i in $s.$f $b)),+];
+        tasks.into_par_iter().for_each(|task| task());
+    }};
+}
+pub(crate) use side_by_side;

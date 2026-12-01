@@ -223,8 +223,6 @@ impl<Value: IValue> Context<Value> {
         self.values.reserve(n);
     }
 
-    /// The address ranges (start, bytes) of the reserved room for values and gates, the spare
-    /// capacity of their vectors: for a caller that maps their pages in ahead of the writes.
     pub fn reserved_ranges(&mut self) -> Vec<(usize, usize)> {
         fn range<T>(v: &mut Vec<T>) -> (usize, usize) {
             let spare = v.spare_capacity_mut();
@@ -315,6 +313,49 @@ impl<Value: IValue> Context<Value> {
         n: usize,
         build: impl Fn(&mut Context<Value>, usize) -> Vec<Var> + Sync,
     ) -> Option<Vec<Vec<Var>>> {
+        self.build_pieces(n, None, build)
+    }
+
+    pub fn size_mark(&self) -> (usize, [usize; 10]) {
+        let c = &self.circuit;
+        (
+            c.n_vars,
+            [
+                c.add.len(),
+                c.sub.len(),
+                c.mul.len(),
+                c.pointwise_mul.len(),
+                c.eq.len(),
+                c.triple_xor.len(),
+                c.m31_to_u32.len(),
+                c.blake_g_gate.len(),
+                c.permutation.len(),
+                c.output.len(),
+            ],
+        )
+    }
+
+    pub fn build_in_parallel_sized(
+        &mut self,
+        n: usize,
+        mark: (usize, [usize; 10]),
+        build: impl Fn(&mut Context<Value>, usize) + Sync,
+    ) -> bool {
+        let (vars, gates) = self.size_mark();
+        let size = (vars - mark.0, std::array::from_fn(|k| gates[k] - mark.1[k]));
+        self.build_pieces(n, Some(size), |context, i| {
+            build(context, i);
+            vec![]
+        })
+        .is_some()
+    }
+
+    fn build_pieces(
+        &mut self,
+        n: usize,
+        size: Option<(usize, [usize; 10])>,
+        build: impl Fn(&mut Context<Value>, usize) -> Vec<Var> + Sync,
+    ) -> Option<Vec<Vec<Var>>> {
         use rayon::prelude::*;
         let n_base = self.circuit.n_vars;
         let base = Arc::new(std::mem::take(&mut self.values));
@@ -337,6 +378,10 @@ impl<Value: IValue> Context<Value> {
                     release_on_padding: false,
                     base: Some(base.clone()),
                 };
+                if let Some((vars, gates)) = &size {
+                    piece.values.reserve(*vars);
+                    piece.reserve_gates(gates);
+                }
                 let outputs = build(&mut piece, i);
                 piece.base = None;
                 (piece, outputs)

@@ -102,6 +102,9 @@ impl InteractionClaimGenerator {
         let mults = &self.lookup_data.mults;
         logup_gen.write_frac_cols(N_MULT_COLUMNS / 2, |col, vec_row| {
             let (i0, i1) = (2 * col, 2 * col + 1);
+            if mults[i0][vec_row].is_zero() && mults[i1][vec_row].is_zero() {
+                return (PackedQM31::zero(), PackedQM31::zero());
+            }
             // Each multiplicity column represents a different combination of `EXPAND_BITS`
             // MSBs of each enumeration column. For example, if `EXPAND_BITS == 1`, then the
             // multiplicity columns are: 0b00, 0b01, 0b10, 0b11.

@@ -464,17 +464,51 @@ impl Circuit {
             permutation,
             output,
         } = self;
-        add.par_iter().try_for_each(|gate| gate.check(values))?;
-        sub.par_iter().try_for_each(|gate| gate.check(values))?;
-        mul.par_iter().try_for_each(|gate| gate.check(values))?;
-        pointwise_mul.par_iter().try_for_each(|gate| gate.check(values))?;
-        eq.par_iter().try_for_each(|gate| gate.check(values))?;
-        triple_xor.par_iter().try_for_each(|gate| gate.check(values))?;
-        m31_to_u32.par_iter().try_for_each(|gate| gate.check(values))?;
-        blake_g_gate.par_iter().try_for_each(|gate| gate.check(values))?;
-        permutation.par_iter().try_for_each(|gate| gate.check(values))?;
-        output.par_iter().try_for_each(|gate| gate.check(values))?;
-        Ok(())
+        let (a, b) = rayon::join(
+            || {
+                let (a, b) = rayon::join(
+                    || {
+                        let (a, b) = rayon::join(
+                            || add.par_iter().try_for_each(|gate| gate.check(values)),
+                            || sub.par_iter().try_for_each(|gate| gate.check(values)),
+                        );
+                        a.and(b)
+                    },
+                    || {
+                        let (a, b) = rayon::join(
+                            || mul.par_iter().try_for_each(|gate| gate.check(values)),
+                            || pointwise_mul.par_iter().try_for_each(|gate| gate.check(values)),
+                        );
+                        a.and(b)
+                    },
+                );
+                let (c, d) = rayon::join(
+                    || eq.par_iter().try_for_each(|gate| gate.check(values)),
+                    || triple_xor.par_iter().try_for_each(|gate| gate.check(values)),
+                );
+                a.and(b).and(c).and(d)
+            },
+            || {
+                let (a, b) = rayon::join(
+                    || {
+                        let (a, b) = rayon::join(
+                            || m31_to_u32.par_iter().try_for_each(|gate| gate.check(values)),
+                            || blake_g_gate.par_iter().try_for_each(|gate| gate.check(values)),
+                        );
+                        a.and(b)
+                    },
+                    || {
+                        let (a, b) = rayon::join(
+                            || permutation.par_iter().try_for_each(|gate| gate.check(values)),
+                            || output.par_iter().try_for_each(|gate| gate.check(values)),
+                        );
+                        a.and(b)
+                    },
+                );
+                a.and(b)
+            },
+        );
+        a.and(b)
     }
 
     /// Returns the number of uses and number of yields for each variable (in the context of lookup

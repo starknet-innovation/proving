@@ -32,7 +32,6 @@ use crate::witness::preprocessed_trace::gen_trace;
 pub type CairoTree = CommitmentTreeProver<SimdBackend, Blake2sM31MerkleChannel>;
 type Evaluation = CircleEvaluation<SimdBackend, BaseField, BitReversedOrder>;
 
-/// [`cached_cairo_tree`] for a generic `MC`: `None` unless it is the exported channel.
 pub fn cached_tree_for<MC: MerkleChannel + 'static>(
     trace: Arc<PreProcessedTrace>,
     log_blowup: u32,
@@ -50,7 +49,6 @@ where
     tree.downcast::<CommitmentTreeProver<SimdBackend, MC>>().ok().map(|tree| *tree)
 }
 
-/// Checked live columns and decoded cached nodes, prepared by [`warm`] for the Cairo leg.
 struct Warm {
     trace: Arc<PreProcessedTrace>,
     evals: Vec<Evaluation>,
@@ -59,8 +57,6 @@ struct Warm {
 
 static WARM: std::sync::Mutex<Option<Warm>> = std::sync::Mutex::new(None);
 
-/// Prepares [`Warm`] ahead of the Cairo leg. Call it after `warm_pedersen_pp_trace`: `gen_trace`
-/// reads the Pedersen table.
 pub fn warm(trace: Arc<PreProcessedTrace>) {
     let checked = checked(trace);
     if let (Some(warm), Ok(mut slot)) = (checked, WARM.lock()) {
@@ -82,7 +78,6 @@ fn checked(trace: Arc<PreProcessedTrace>) -> Option<Warm> {
     Some(Warm { trace, evals, commitment: commitment? })
 }
 
-/// The tree from the checked cache, or `None` (the caller builds it).
 pub fn cached_cairo_tree(
     trace: Arc<PreProcessedTrace>,
     log_blowup: u32,
@@ -93,7 +88,6 @@ pub fn cached_cairo_tree(
     if log_blowup != data::LOG_BLOWUP || lifting != data::LIFTING {
         return None;
     }
-    // Only columns warmed from this trace.
     let warmed = WARM.lock().ok().and_then(|mut slot| slot.take());
     let Warm { evals, commitment, .. } = match warmed {
         Some(warm) if Arc::ptr_eq(&warm.trace, &trace) => warm,
@@ -106,7 +100,6 @@ pub fn cached_cairo_tree(
             let log_size = poly.log_size();
             let domain = CanonicCoset::new(log_size + log_blowup).circle_domain();
             if log_size >= 10 {
-                // Striped: stripe 0 only, no coefficients.
                 let mut values = pool.take_or_alloc(log_size);
                 SimdBackend::evaluate_stripe_into(&poly, domain, twiddles, 0, &mut values);
                 let mut evals = CircleEvaluation::new(
@@ -126,8 +119,6 @@ pub fn cached_cairo_tree(
     Some(CommitmentTreeProver { polynomials, commitment })
 }
 
-/// Digest of each column's log size and a sample of its raw LE words (the first 2^10, then every
-/// 2^8-th). A sample suffices: a wrong boundary yields a root the verifier rejects.
 pub fn fingerprint(evals: &[Evaluation]) -> [u8; 32] {
     let digests: Vec<Blake2sHash> = evals
         .par_iter()
@@ -152,7 +143,6 @@ pub fn fingerprint(evals: &[Evaluation]) -> [u8; 32] {
 const BASE85_ALPHABET: &[u8; 85] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
-/// Each byte's base85 digit, or 255 for a byte outside the alphabet.
 const BASE85_DIGITS: [u8; 256] = {
     let mut digits = [255_u8; 256];
     let mut digit = 0;

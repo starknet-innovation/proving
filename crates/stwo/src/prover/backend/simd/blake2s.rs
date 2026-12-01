@@ -174,7 +174,6 @@ pub fn compress_finalize(state: [u32x16; 8], last_block: [u32x16; 16], t: u64) -
     compress_finalize_by_ref(&state, &last_block, t)
 }
 
-/// [`compress_unfinalized`] by reference (see [`compress16_by_ref`]).
 #[inline(always)]
 pub fn compress_unfinalized_by_ref(
     state: &[u32x16; 8],
@@ -192,7 +191,6 @@ pub fn compress_unfinalized_by_ref(
     )
 }
 
-/// [`compress_finalize`] by reference (see [`compress16_by_ref`]).
 #[inline(always)]
 pub fn compress_finalize_by_ref(
     state: &[u32x16; 8],
@@ -402,7 +400,6 @@ pub fn transpose_msgs(mut data: [u32x16; 16]) -> [u32x16; 16] {
     data
 }
 
-/// Transposes 8 rows of 8 words (24 shuffles): output vector `w` holds word `w` of every row.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline(always)]
 unsafe fn transpose_8x8_avx2_rows(r: [__m256i; 8]) -> [__m256i; 8] {
@@ -440,8 +437,6 @@ unsafe fn transpose_8x8_avx2_rows(r: [__m256i; 8]) -> [__m256i; 8] {
     ]
 }
 
-/// The 16 messages of 32 consecutive 8-word hashes (message `i` is hashes `2i` and `2i + 1`),
-/// transposed as [`transpose_msgs`] would. AVX2 uses four 8x8 transposes (96 shuffles, not 256).
 #[inline(always)]
 pub fn transpose_hash_pairs(words: &[u32; 256]) -> [u32x16; 16] {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -694,7 +689,6 @@ pub fn compress16(
     compress16_by_ref(&h_vecs, &msg_vecs, count_low, count_high, lastblock, lastnode)
 }
 
-/// [`compress16`] on borrowed words, which skips copying by-value arguments. Same result.
 #[inline(always)]
 pub fn compress16_by_ref(
     h_vecs: &[u32x16; 8],

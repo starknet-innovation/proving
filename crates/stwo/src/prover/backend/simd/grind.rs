@@ -93,8 +93,6 @@ fn g8(
     x: u8,
     y: u8,
 ) {
-    // The message word is added to `a` first: `a + m` does not wait for `b`, so each of the two
-    // additions on `b`'s path is one add instead of two (the same wrapping sum).
     v[a] = add_grind_msg(v[a], m_digest, low, high, x) + v[b];
     v[d] = rot.rotate::<16>(v[d] ^ v[a]);
     v[c] += v[d];

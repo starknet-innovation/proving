@@ -208,7 +208,6 @@ pub fn prepare_recursive_prover_precomputes()
         // The twiddles and the Cairo preprocessed trace are independent as well.
         let ((cairo_verifier_config, twiddles), cairo_preprocessed_trace) = rayon::join(
             || {
-                // The verifier config (a single-threaded parse) is independent: built here.
                 let cairo_verifier_config = get_cairo_verifier_config().map_err(|e| e.to_string());
                 info!("Prepare the twiddles");
                 let twiddles = SimdBackend::precompute_twiddles(
@@ -225,7 +224,6 @@ pub fn prepare_recursive_prover_precomputes()
                 // Warm the Pedersen points table before the Cairo leg's gen_trace reads it.
                 warm_pedersen_pp_trace(CAIRO_PROVER_PARAMS.preprocessed_trace);
                 eprintln!("pvfast-phase setup_pedersen");
-                // Check the Cairo tree cache here, where workers are idle.
                 stwo_cairo_prover::cairo_preprocessed_cache::warm(cairo_preprocessed_trace.clone());
                 cairo_preprocessed_trace
             },
@@ -252,7 +250,6 @@ pub fn prepare_recursive_prover_precomputes()
             let preprocessed_trace = preprocessed_circuit.preprocessed_trace.clone();
             let source_columns = PreprocessedColumnSource::all(&preprocessed_trace);
             let ids: Vec<String> = preprocessed_trace.ids().into_iter().map(|id| id.id).collect();
-            // Cached subtree roots, used only when every source matches; openings use the sources.
             if let Some(tree) = public_preprocessed_cache::cached_tree(
                 source_columns.clone(),
                 &ids,

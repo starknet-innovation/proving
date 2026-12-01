@@ -150,7 +150,6 @@ where
     let values = released_values.as_deref().unwrap_or(values);
 
     // Base trace.
-    // Keep stripe pairs for the composition; base columns hold them instead of coefficients.
     commitment_scheme.keep_stripe_pair = true;
     commitment_scheme.release_pair_coefficients = true;
     let mut tree_builder = commitment_scheme.tree_builder();
@@ -173,7 +172,6 @@ where
     stwo::prover::PHASE_LEG.store(1, std::sync::atomic::Ordering::Relaxed);
     stwo::prover::phase_marker("base_commit");
     tree_builder.commit(channel);
-    // Only the base tree: its pairs and coefficients would both be resident at the peak.
     commitment_scheme.release_pair_coefficients = false;
 
     // Draw interaction elements.

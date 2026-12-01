@@ -61,17 +61,11 @@ fn get_trace_columns<'a, B: Backend>(
             //
             // Ideally we'd slice to just those indices, but the type system requires
             // borrowing the entire evaluation.
-            //
-            // A column that keeps less than those indices (stripe 0 of a striped tree, or its
-            // coefficients alone) gets its first stripes regrown: the same values.
             let need = eval_domain.size();
             let regrow = |c: &'a &Poly<B>| -> Cow<'a, CircleEvaluation<B, BaseField, BitReversedOrder>> {
                 if c.evals.values.len() >= need {
                     return Cow::Borrowed(&c.evals);
                 }
-                // A column read on the subdomain of twice its coefficients' size is evaluated
-                // there once and kept (see `Poly::pair`): the same values, whichever component
-                // reads it first.
                 if let Some(twiddles) = twiddles {
                     if c.wants_pair() && need == 2usize << c.coefficients_log_size() {
                         return Cow::Borrowed(c.pair(twiddles));
@@ -566,10 +560,6 @@ impl<E: FrameworkEval + Sync> FrameworkComponent<E> {
         // The first block's buffers: every value is written by `evaluate_block_into`'s FFT, so they
         // are taken as the commitment's evaluation buffers are, without zeroing them first.
         let fresh = stwo::prover::mempool::BaseColumnPool::<SimdBackend>::new();
-        // The per-job chunk buffers of the large blocks (below), pooled: a job takes its buffers
-        // from here (fresh ones are not zeroed: `finish_block_chunk_into` writes every word of a
-        // chunk before anything reads it) and gives them back when it ends, for the next job and
-        // the next block to reuse.
         let chunk_pool = stwo::prover::mempool::BaseColumnPool::<SimdBackend>::new();
         // A large block's fft ends with independent chunks of its second phase: each chunk is
         // completed for every block column into small per-job buffers and its rows evaluated on
@@ -818,9 +808,6 @@ fn accumulate_pointwise_cpu<E: FrameworkEval>(
     res
 }
 
-/// The per-job buffers of the chunked second phase of a large block's fft, one per block column:
-/// taken from a pool when the job starts and given back to it when the job ends (see
-/// `evaluate_constraint_quotients_on_domain`).
 struct ChunkBuffers<'a> {
     buffers: TreeVec<Vec<Option<CircleEvaluation<SimdBackend, BaseField, BitReversedOrder>>>>,
     pool: &'a stwo::prover::mempool::BaseColumnPool<SimdBackend>,

@@ -201,8 +201,9 @@ pub fn decommit_eval_domain_samples<Value: IValue>(
         // creates the constants the hashing uses; the others are independent of each other and
         // are built on rayon's workers, then appended in query order (most of the verifier fill's
         // gates are these leaf hashes and paths, built on one core before).
+        let mark = context.size_mark();
         check_query(context, &mut query_sorter, 0);
-        let parallel = context.build_in_parallel(n_queries - 1, |context, i| {
+        let parallel = context.build_in_parallel_sized(n_queries - 1, mark, |context, i| {
             check_query(context, &mut query_sorter.clone(), i + 1);
         });
         if !parallel {

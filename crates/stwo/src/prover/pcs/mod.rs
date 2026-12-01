@@ -42,11 +42,7 @@ pub struct CommitmentSchemeProver<'a, B: BackendForChannel<MC>, MC: MerkleChanne
     pub config: PcsConfig,
     pub twiddles: &'a TwiddleTree<B>,
     pub store_polynomials_coefficients: bool,
-    /// Whether the trees committed next keep stripes 0 and 1 of their prefix columns for the
-    /// composition (see [`CommitmentTreeProver::new_striped`]).
     pub keep_stripe_pair: bool,
-    /// Whether the columns that keep stripe pairs give up their coefficients (keeping stripe 0
-    /// once the composition has read the pairs): the pairs then cost twice their size, not thrice.
     pub release_pair_coefficients: bool,
     /// Pre-allocated base field column pool for polynomial evaluation during commit.
     pub base_column_pool: MaybeOwned<'a, BaseColumnPool<B>>,
@@ -114,7 +110,6 @@ impl<'a, B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentSchemeProver<'a,
         // preprocessed trees use commit_tree and retain their existing storage behavior.
         for poly in &mut tree.polynomials {
             poly.evals.values.release_zeroed_pages();
-            // The pair determines the column (its first half is stripe 0, see `drop_stripe_pairs`).
             if self.release_pair_coefficients && !poly.pair_only && poly.holds_stripe_pair() {
                 poly.coeffs = None;
                 poly.pair_only = true;
@@ -191,19 +186,15 @@ impl<'a, B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentSchemeProver<'a,
         }
     }
 
-    /// Whether some tree kept stripes 0 and 1 of its prefix columns (see `keep_stripe_pair`).
     pub fn has_stripe_pairs(&self) -> bool {
         self.trees.iter().any(|tree| tree.polynomials.iter().any(Poly::holds_stripe_pair))
     }
 
-    /// Frees the stripe pairs the composition read: a column keeps its coefficients or stripe 0.
     pub fn drop_stripe_pairs(&mut self) {
         for tree in &mut self.trees.0 {
             if let MaybeOwned::Owned(tree) = tree {
                 let drop_pair = |poly: &mut Poly<B>| {
                     if poly.pair_only {
-                        // Stripe 0 determines the column and is read as any stripe-0 column's:
-                        // the pair is cut to its first half in place, its second half given back.
                         let len = poly.evals.values.len() / 2;
                         if poly.evals.values.truncate(len) {
                             poly.evals.values.release_spare();
@@ -545,8 +536,6 @@ impl<'a, B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentSchemeProver<'a,
             samples.as_cols_ref().map_cols(|x| x.iter().map(|o| o.value).collect());
         channel.mix_felts(&sampled_values.clone().flatten_cols());
 
-        // The quotients read each column's resident values (`Poly::resident_evals`) or regrow it
-        // from its source (`compute_fri_quotients_with_regrowth`).
         let columns = self
             .trees
             .as_ref()
@@ -610,7 +599,6 @@ impl<'a, B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentSchemeProver<'a,
         let twiddles = self.twiddles;
         let pool: &BaseColumnPool<B> = &self.base_column_pool;
         let log_blowup_factor = self.config.fri_config.log_blowup_factor;
-        // The plans' subdomain twiddles, made first: a plan making them joins (see the reads).
         for poly in self.trees.iter().filter(|tree| tree.is_striped()).flat_map(|t| &t.polynomials) {
             let domain = poly.evals.domain;
             if poly.coeffs.is_none() || !B::folds_rows_from_coefficients(domain.log_size() - log_blowup_factor) {
@@ -980,11 +968,7 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                     }
                 })
                 .collect_vec();
-            // With `keep_pair` (a tree that keeps its coefficients), every stripe is evaluated and
-            // hashed with its neighbour, a double stripe at a time (see below): no stripe scratch.
             let pair = keep_pair && keep_coef && sub == 0 && n_stripes >= 4;
-            // A large tree that keeps its coefficients (one stripe at a time) is committed the same
-            // way, keeping nothing.
             let double = pair
                 || (keep_coef
                     && sub == 0
@@ -1007,28 +991,11 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
             let order = (n_first..n_stripes).chain(0..n_first).collect_vec();
             let mut stripe_layers: Vec<Option<Vec<Col<B, <MC::H as MerkleHasherLifted>::Hash>>>> =
                 (0..n_stripes).map(|_| None).collect();
-            // With `keep_pair`, stripes 2k and 2k + 1 of every column are evaluated together, in one
-            // transform, into a column of twice the coefficients' size: the evaluation on the k-th
-            // subdomain of that size. They are hashed as one stripe of twice the height: a stripe's
-            // leaves are the rows of the columns' contiguous blocks, so the leaves of the two stripes
-            // are those of their concatenation, and every layer of the double stripe below its root
-            // is the two stripes' layers side by side. Stripes 0 and 1 come last, into the columns
-            // the earlier pairs gave back to the pool: a prefix column keeps them, and the
-            // composition reads them instead of extending the column again (see
-            // `CommitmentSchemeProver::drop_stripe_pairs`).
             if double {
                 let log_sizes = coeffs.iter().map(|poly| poly.as_ref().unwrap().log_size()).collect_vec();
                 for first in (2..n_stripes).step_by(2).chain([0]) {
                     let mut pair_values: Vec<Option<Col<B, BaseField>>> =
                         (0..coeffs.len()).map(|_| None).collect();
-                    // The first double stripe finds no idle buffer of its sizes in the pool: its
-                    // columns of 2^(s+1) values (about 560 MiB for the Cairo base trace, most of
-                    // them below the large-block cache's 1 MiB) are allocated fresh, each growing
-                    // its worker's glibc arena with mprotect under the kernel's mmap lock, which
-                    // every other worker's page fault waits behind while the fill writes the
-                    // columns already allocated. The allocations are taken in a pass of their own
-                    // (on the same workers, so the arenas fill as before) and the fill, whose
-                    // faults then meet no mprotect, in the next.
                     if first == 2 {
                         #[cfg(feature = "parallel")]
                         {
@@ -1083,10 +1050,6 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                         .collect_vec();
                     let mut layers = B::build_layers_sparse(&columns, stripe_lifting_log_size + 1);
                     drop(columns);
-                    // Below its root, every layer of the double stripe is stripe `first`'s layer
-                    // followed by stripe `first + 1`'s: the concatenation the gather below builds.
-                    // The double's layers are kept whole in the first slot, the second left empty,
-                    // instead of being copied into halves on one thread.
                     layers.truncate(stripe_lifting_log_size as usize + 1);
                     stripe_layers[first] = Some(layers);
                     for (i, slot) in pair_values.iter_mut().enumerate() {
@@ -1094,8 +1057,6 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                         if pair && first == 0 && prefix[i] {
                             evals[i] = column;
                         } else {
-                            // A later pair (or, for stripes 0 and 1, a whole-extension column, which
-                            // keeps its whole extension) hands the column back.
                             base_column_pool.give_back(log_sizes[i] + 1, column);
                         }
                     }
@@ -1248,7 +1209,6 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
             base_column_pool.release_all_idle();
             // The second trim runs beside the gather of the upper levels.
             crate::prover::backend::simd::column::beside_trim_heap(move || {
-                // A double stripe's layers fill its first slot only (see above).
                 let stripe_layers = stripe_layers.into_iter().flatten().collect_vec();
 
                 // Level `l` of the tree, up to the stripes' roots, is the concatenation of the stripes'
@@ -1360,8 +1320,6 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
         // TILE evaluates a striped column's non-resident rows straight from its
         // stripe 0 (TILE, with the Q722 weighted-sum tail), without regrowing its coefficients.
         // The rows of `positions` in one column, read from its stripes as the tree lifts them.
-        // A sourced column whose stripes 0 and 1 were evaluated reads them (`Poly::resident_evals`)
-        // and its other rows from stripe 0, as a prefix column.
         let reads_prefix = |poly: &Poly<B>| {
             let evals = poly.resident_evals();
             poly.coeffs.is_none()
@@ -1407,8 +1365,6 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                 }
             }
             // A column that keeps its coefficients and no stripe (see `prove_values`), or a sourced
-            // one without evaluated stripes, whose coefficients are regrown from its trace values:
-            // every row read is evaluated from the coefficients at once, folding each tile's most shared bits once
             // for all the rows (`PolyOps::evaluate_rows_from_coefficients`).
             let fold_log_size = poly.coeffs.as_ref().map(|coeffs| coeffs.log_size()).or_else(|| {
                 poly.is_sourced().then(|| poly.source.as_ref().unwrap().log_size())
@@ -1558,15 +1514,14 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                 stripes.iter().map(|&stripe| (stripe, rows_of(log_size, stripe))).collect_vec();
             B::prepare_coefficient_reads(log_size, domain, &targets);
         };
-        // The last first read or plan to finish reads the rest: no read waits for a join, whose
-        // worker may be reading other trees meanwhile.
         #[cfg(feature = "parallel")]
         let rows: Vec<Vec<BaseField>> = {
-            use rayon::iter::IntoParallelIterator;
+            use rayon::iter::{IndexedParallelIterator, IntoParallelIterator};
             let slots: Vec<std::sync::OnceLock<_>> =
                 self.polynomials.iter().map(|_| Default::default()).collect();
             let read = |&i: &usize| drop(slots[i].set(read_rows(&self.polynomials[i])));
-            let rest = (0..slots.len()).filter(|i| !first_of_size.contains(i)).collect_vec();
+            let mut rest = (0..slots.len()).filter(|i| !first_of_size.contains(i)).collect_vec();
+            rest.sort_by_key(|&i| std::cmp::Reverse(self.polynomials[i].evals.domain.log_size()));
             let (f, s) = (first_of_size.len(), source_plans.len());
             let n_first = f + s + coefficient_plans.len();
             let pending = std::sync::atomic::AtomicUsize::new(n_first + 1);
@@ -1579,7 +1534,7 @@ impl<B: BackendForChannel<MC>, MC: MerkleChannel> CommitmentTreeProver<B, MC> {
                     prepare_coefficient_plan(&coefficient_plans[k - f - s]);
                 }
                 if pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
-                    rest.par_iter().for_each(read);
+                    rest.par_iter().with_max_len(1).for_each(read);
                 }
             });
             slots.into_iter().map(|slot| slot.into_inner().unwrap()).collect()

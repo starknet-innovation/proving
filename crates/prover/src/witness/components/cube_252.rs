@@ -33,8 +33,6 @@ impl ClaimGenerator {
         let log_size = packed_size.ilog2() + LOG_N_LANES;
         packed_inputs.resize(packed_size, *packed_inputs.first().unwrap());
 
-        // Needs 8 MiB stacks, or witness generation may overflow the stack (see
-        // `with_witness_stack`). NOTE: This is not autogened, when updating the code, re-add this.
         let (trace, lookup_data, sub_component_inputs) = crate::witness::witness_stack::with_witness_stack(|| {
             write_trace_simd(
                 packed_inputs,
@@ -43,6 +41,7 @@ impl ClaimGenerator {
                 range_check_20_state,
             )
         });
+        side_by_side! {
         for inputs in sub_component_inputs.range_check_9_9 {
             add_inputs(range_check_9_9_state, &inputs, n_active_rows, 0);
         }
@@ -90,6 +89,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.range_check_20_h {
             add_inputs(range_check_20_state, &inputs, n_active_rows, 7);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

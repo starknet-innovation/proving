@@ -10,16 +10,13 @@ use stwo::prover::poly::circle::CircleEvaluation;
 
 use super::row_iterator::{ParRowIterMut, RowIterMut};
 
-/// [`ComponentTrace::prealloc`] columns by packed length, for [`ComponentTrace::uninitialized`].
 static PREALLOCATED: std::sync::Mutex<Vec<(usize, Vec<Vec<PackedM31>>)>> =
     std::sync::Mutex::new(Vec::new());
 
 thread_local! {
-    /// Set while [`ComponentTrace::prealloc`] allocates, so it never takes stashed columns.
     static ALLOCATING_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `N` columns of `len` packed values from [`PREALLOCATED`], if it has them.
 fn take_preallocated<const N: usize>(len: usize) -> Option<[Vec<PackedM31>; N]> {
     let mut stash = PREALLOCATED.lock().unwrap();
     let (_, columns) = stash.iter_mut().find(|(stashed_len, columns)| *stashed_len == len && columns.len() >= N)?;
@@ -115,9 +112,6 @@ impl<const N: usize> ComponentTrace<N> {
         Self { data, log_size }
     }
 
-    /// Allocates a `2^log_size`-row trace's columns ahead of its writer, so parallel writers do not
-    /// contend on the mmap lock growing their arenas. Uninitialized until [`Self::uninitialized`]
-    /// hands them to a writer, which fills them.
     pub fn prealloc(log_size: u32) {
         ALLOCATING_AHEAD.with(|ahead| ahead.set(true));
         let trace = unsafe { ComponentTrace::<N>::uninitialized(log_size) };

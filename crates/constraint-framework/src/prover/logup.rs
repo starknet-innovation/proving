@@ -20,35 +20,21 @@ use stwo::prover::poly::BitReversedOrder;
 use stwo::prover::poly::circle::CircleEvaluation;
 use stwo::prover::secure_column::SecureColumnByCoords;
 
-/// The pool the interaction writers' output columns come from and go back to.
-///
-/// Every interaction column was allocated fresh and written by its writer, then interpolated out
-/// of place into a second fresh buffer: twice the interaction trace in pages the kernel had to
-/// zero and map inside the phase, on a window that already left workers idle. Through this pool
-/// the buffer a writer's columns were interpolated out of (which the prover's interpolation gives
-/// back here) becomes the next writer's output column, or the next column's coefficients, as the
-/// commitment's FFT buffers already circulate through its pool: the pages are resident, mapped by
-/// an earlier writer of the same phase. Every element of a taken buffer is written before it is
-/// read, exactly as the fresh buffer it replaces was, so no value depends on which buffer a column
-/// lands in. The prover releases the idle buffers once the phase's writers are done
-/// ([`BaseColumnPool::release_all_idle`]), so nothing stays resident past the phase that the
-/// allocator's cache would not have kept.
 static INTERACTION_POOL: LazyLock<BaseColumnPool<SimdBackend>> = LazyLock::new(BaseColumnPool::new);
 
-/// The pool the interaction writers draw their output columns from; the prover gives the
-/// buffers their interpolation frees back to it and releases it after the writers.
 pub fn interaction_pool() -> &'static BaseColumnPool<SimdBackend> {
     &INTERACTION_POOL
 }
 
 // SIMD backend generator for logup interaction trace.
+#[cfg(feature = "parallel")]
+const SMALL_LOG_SIZE: u32 = 17;
+
 pub struct LogupTraceGenerator {
     log_size: u32,
     /// Current allocated interaction columns.
     trace: Vec<SecureColumnByCoords<SimdBackend>>,
     /// Denominator expressions (z + sum_i alpha^i * x_i) being generated for the current lookup.
-    /// Allocated by [`Self::new`], or on the first column that writes denominators
-    /// ([`Self::new_col`], [`Self::col_from_par_iter`]); [`Self::write_frac_cols`] never uses it.
     denom: SecureColumn,
     batch_inverse_buffer: Vec<PackedSecureField>,
 }
@@ -64,18 +50,12 @@ impl LogupTraceGenerator {
     ///
     /// Calling `finalize_last` on uninitialized LogupTraceGenerator leads to undefined behavior.
     pub unsafe fn uninitialized(log_size: u32) -> Self {
-        // The denominators and the inverse buffer (together eight times a column) are allocated
-        // by the first column that writes them: a writer that uses `write_frac_cols` alone never
-        // does, and its mapping of them only counted against the allocator's idle budget.
         let trace = vec![];
         let denom = SecureColumn { data: vec![], length: 0 };
         let batch_inverse_buffer = vec![];
         Self { log_size, trace, denom, batch_inverse_buffer }
     }
 
-    /// The denominators and the inverse buffer, allocated (uninitialized, as by
-    /// [`Self::uninitialized`]) if this is the first column that writes them. Every row of the
-    /// denominators is written by the column's fractions before the batch inverse reads it.
     fn ensure_denominators(&mut self) {
         let log_size = self.log_size;
         if self.denom.len() != 1 << log_size {
@@ -90,8 +70,6 @@ impl LogupTraceGenerator {
     pub fn new_col(&mut self) -> LogupColGenerator<'_> {
         let log_size = self.log_size;
         self.ensure_denominators();
-        // Every value of the column is written (`write_frac`, every row) before `finalize_col`
-        // reads it: its buffer is taken unzeroed, from the interaction pool where one is idle.
         let pool = interaction_pool();
         let numerator = SecureColumnByCoords::<SimdBackend> {
             columns: std::array::from_fn(|_| pool.take_or_fresh(log_size)),
@@ -130,8 +108,6 @@ impl LogupTraceGenerator {
         const CHUNK_SIZE: usize = 128;
         let n_rows: usize = 1 << (self.log_size - LOG_N_LANES);
         // Every value of the columns is written below (each task writes every row of its chunk of
-        // every column): their buffers are taken as the commitment's FFT buffers are, unzeroed,
-        // from the interaction pool where one is idle (see [`interaction_pool`]).
         let pool = interaction_pool();
         let mut columns: Vec<_> = (0..n_columns)
             .map(|_| SecureColumnByCoords::<SimdBackend> {
@@ -147,7 +123,11 @@ impl LogupTraceGenerator {
         }
         let previous = self.trace.last();
         #[cfg(feature = "parallel")]
-        let tasks = tasks.into_par_iter();
+        let tasks = tasks.into_par_iter().with_min_len(if self.log_size < SMALL_LOG_SIZE {
+            usize::MAX
+        } else {
+            1
+        });
         #[cfg(not(feature = "parallel"))]
         let tasks = tasks.into_iter();
         tasks.enumerate().for_each(|(chunk_index, mut outputs)| {
@@ -166,13 +146,21 @@ impl LogupTraceGenerator {
                     })
                 })
                 .collect();
+            let mut kept = vec![0; len];
             for (col, output) in outputs.iter_mut().enumerate() {
+                let mut k = 0;
                 for row in 0..len {
-                    (numerators[row], denominators[row]) = fraction(col, start + row);
+                    let (n, d) = fraction(col, start + row);
+                    if !n.is_zero() {
+                        (numerators[k], denominators[k], kept[k]) = (n, d, row);
+                        k += 1;
+                    }
                 }
-                batch_inverse_packed_qm31(&denominators, &mut inverses);
+                batch_inverse_packed_qm31(&denominators[..k], &mut inverses[..k]);
+                for i in 0..k {
+                    running[kept[i]] += numerators[i] * inverses[i];
+                }
                 for row in 0..len {
-                    running[row] = numerators[row] * inverses[row] + running[row];
                     for (coord, value) in output.0.iter_mut().zip(running[row].into_packed_m31s()) {
                         coord.0[row] = value;
                     }
@@ -339,8 +327,6 @@ impl LogupColGenerator<'_> {
             self.numerator.columns.each_mut().map(|s| &mut s.data);
         (coord0, coord1, coord2, coord3, &mut self.trace_gen.denom.data)
             .into_par_iter()
-            // A column under 2^17 rows is one job (also in `finalize_col`): a writer waiting in a
-            // join runs what it steals, often a whole other writer. Values do not depend on it.
             .with_min_len(if self.trace_gen.log_size < 17 { usize::MAX } else { 1 })
             .map(|(n0, n1, n2, n3, d)| FractionWriter { numerator: [n0, n1, n2, n3], denom: d })
     }

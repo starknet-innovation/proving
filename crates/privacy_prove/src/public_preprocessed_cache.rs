@@ -23,7 +23,6 @@ use stwo::prover::{CommitmentTreeProver, Poly, SharedTraceSource, TraceSource};
 
 type CachedTree = CommitmentTreeProver<SimdBackend, Blake2sM31MerkleChannel>;
 
-/// Reuses the boundary nodes after checking all source data; columns as in `new_with_sources`.
 pub(crate) fn cached_tree(
     sources: Vec<SharedTraceSource>,
     ids: &[String],
@@ -37,8 +36,8 @@ pub(crate) fn cached_tree(
     }
     if !sources
         .par_iter()
-        .zip(data::SOURCE_HASHES.par_iter())
-        .all(|(source, expected)| fingerprint(source.as_ref()).0 == *expected)
+        .zip(data::SOURCE_SUMS.par_iter())
+        .all(|(source, expected)| row_sums(source.as_ref()) == *expected)
     {
         return None;
     }
@@ -85,7 +84,41 @@ fn matches_metadata(
             .all(|(source, expected)| source.log_size() == expected)
 }
 
-/// The exporter's digest: LE log size, then every raw word LE in source order, in bounded scratch.
+/// Four independent checksums of every row of `source`: the rows, read as M31 values 16 at a
+/// time, run through four Horner chains (one multiplier each), and the 16 lanes of each chain
+/// through another, seeded with the log size. A single changed value always changes every sum;
+/// distinct columns agree on all four with probability about 2^-124. A few times faster than
+/// [`fingerprint`]'s scalar BLAKE2s, which ran beside the Cairo commitment.
+fn row_sums(source: &dyn TraceSource) -> [u32; 4] {
+    use stwo::prover::backend::simd::m31::{N_LANES, PackedM31};
+    const MULTIPLIERS: [u32; 4] = [0x2545_f491, 0x1b87_3593, 0x5ed2_f2b1, 0x38d2_6a93];
+    const LANES: u32 = 0x6c07_8965;
+    let multipliers = MULTIPLIERS.map(|m| PackedM31::broadcast(BaseField::from_u32_unchecked(m)));
+    let mut sums = [PackedM31::broadcast(BaseField::from_u32_unchecked(0)); 4];
+    let mut words = vec![BaseField::from_u32_unchecked(0); 1 << 12];
+    let size = 1usize << source.log_size();
+    for first in (0..size).step_by(words.len()) {
+        let len = words.len().min(size - first);
+        source.write_rows(first, &mut words[..len]);
+        for chunk in words[..len].chunks(N_LANES) {
+            let mut lanes = [BaseField::from_u32_unchecked(0); N_LANES];
+            lanes[..chunk.len()].copy_from_slice(chunk);
+            let values = PackedM31::from_array(lanes);
+            for (sum, multiplier) in sums.iter_mut().zip(multipliers) {
+                *sum = *sum * multiplier + values;
+            }
+        }
+    }
+    sums.map(|sum| {
+        let lanes = BaseField::from_u32_unchecked(LANES);
+        sum.to_array()
+            .into_iter()
+            .fold(BaseField::from_u32_unchecked(source.log_size()), |acc, lane| acc * lanes + lane)
+            .0
+    })
+}
+
+#[allow(dead_code)]
 fn fingerprint(source: &dyn TraceSource) -> Blake2sHash {
     let mut state = Blake2sHasher::new();
     state.update(&source.log_size().to_le_bytes());
@@ -115,7 +148,6 @@ const BASE85_DIGITS: [u8; 256] = {
     digits
 };
 
-/// Five base85 digits encode one LE u32 hash word.
 fn decode_word(encoded: &[u8]) -> Option<[u8; 4]> {
     if encoded.len() != 5 {
         return None;
@@ -160,7 +192,6 @@ fn cached_commitment() -> Option<MerkleProverLifted<SimdBackend, Blake2sMerkleHa
     if layers[0][0].0 != data::ROOT {
         return None;
     }
-    // Decommitment regrows the lower layers from source rows.
     layers.resize_with(data::LIFTING as usize + 1, Vec::new);
     Some(MerkleProverLifted { layers })
 }

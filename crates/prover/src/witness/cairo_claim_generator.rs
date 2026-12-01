@@ -762,10 +762,6 @@ impl CairoClaimGenerator {
         let mut qm_31_add_mul_opcode_result = None;
         let mut ret_opcode_result = None;
 
-        // The opcode writers' trace columns, allocated ahead of the writers (see
-        // `ComponentTrace::prealloc`) on the pool's workers, as the writers would have allocated
-        // them, but with no writer faulting beside the arena growth: each writer's
-        // `ComponentTrace::uninitialized` then takes its columns from the stash.
         {
             use stwo::prover::backend::simd::m31::{LOG_N_LANES, N_LANES};
             use stwo_air_utils::trace::component_trace::ComponentTrace;

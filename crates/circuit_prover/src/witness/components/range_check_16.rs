@@ -107,6 +107,9 @@ impl InteractionClaimGenerator {
         // gate components' columns are written (omarespejel, rgr1_3f4875e7).
         let lookup_data = &self.lookup_data;
         logup_gen.write_frac_cols(1, |_, row| {
+            if lookup_data.mults_0[row].is_zero() {
+                return (PackedQM31::zero(), PackedQM31::zero());
+            }
             let denom = common_lookup_elements.combine(&lookup_data.range_check_16_0[row]);
             (-PackedQM31::one() * lookup_data.mults_0[row], denom)
         });

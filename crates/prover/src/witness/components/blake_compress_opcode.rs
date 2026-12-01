@@ -50,6 +50,7 @@ impl ClaimGenerator {
             blake_round_state,
             triple_xor_32_state,
         );
+        side_by_side! {
         for inputs in sub_component_inputs.verify_instruction {
             add_inputs(verify_instruction_state, &inputs, n_active_rows, 0);
         }
@@ -70,6 +71,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.triple_xor_32 {
             add_inputs(triple_xor_32_state, &inputs, n_active_rows, 0);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

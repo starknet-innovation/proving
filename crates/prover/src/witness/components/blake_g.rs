@@ -50,6 +50,7 @@ impl ClaimGenerator {
             verify_bitwise_xor_7_state,
             verify_bitwise_xor_9_state,
         );
+        side_by_side! {
         for inputs in sub_component_inputs.verify_bitwise_xor_8 {
             add_inputs(verify_bitwise_xor_8_state, &inputs, n_active_rows, 0);
         }
@@ -67,6 +68,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.verify_bitwise_xor_9 {
             add_inputs(verify_bitwise_xor_9_state, &inputs, n_active_rows, 0);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

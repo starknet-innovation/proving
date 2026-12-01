@@ -41,6 +41,7 @@ impl ClaimGenerator {
             range_check_9_9_state,
             range_check_18_state,
         );
+        side_by_side! {
         for inputs in sub_component_inputs.range_check_9_9 {
             add_inputs(range_check_9_9_state, &inputs, n_active_rows, 0);
         }
@@ -61,6 +62,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.range_check_9_9_e {
             add_inputs(range_check_9_9_state, &inputs, n_active_rows, 4);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

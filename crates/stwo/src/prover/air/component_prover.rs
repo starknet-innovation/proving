@@ -75,9 +75,7 @@ pub struct Poly<B: Backend> {
     pub coeffs: Option<CircleCoefficients<B>>,
     pub evals: CircleEvaluation<B, BaseField, BitReversedOrder>,
     pub source: Option<SharedTraceSource>,
-    /// [`Self::pair`]'s stripes 0 and 1, computed once, for a column that keeps neither.
     pub pair_cache: std::sync::OnceLock<CircleEvaluation<B, BaseField, BitReversedOrder>>,
-    /// Holds stripes 0 and 1 instead of coefficients until the composition reads them.
     pub pair_only: bool,
 }
 
@@ -107,7 +105,6 @@ impl<B: Backend> Poly<B> {
         self.coeffs.is_none() && self.source.is_some() && self.evals.values.is_empty()
     }
 
-    /// The values OODS samples and quotients read: its own, or a sourced column's [`Self::pair`].
     pub fn resident_evals(&self) -> &CircleEvaluation<B, BaseField, BitReversedOrder> {
         match self.pair_cache.get() {
             Some(pair) if self.is_sourced() => pair,
@@ -115,12 +112,10 @@ impl<B: Backend> Poly<B> {
         }
     }
 
-    /// Whether OODS samples and quotients regrow the values from the source (no pair cached).
     pub fn regrows_from_source(&self) -> bool {
         self.is_sourced() && self.pair_cache.get().is_none()
     }
 
-    /// Log size of the coefficients.
     pub fn coefficients_log_size(&self) -> u32 {
         if self.pair_only {
             return self.evals.values.len().ilog2() - 1;
@@ -135,8 +130,6 @@ impl<B: Backend> Poly<B> {
         self.evals.domain.log_size() - log_blowup_factor
     }
 
-    /// Stripes 0 and 1 of the extension (the first subdomain of twice the coefficients' size), for
-    /// a column that keeps less: computed once (regrowing coefficients if needed) and shared.
     pub fn pair(&self, twiddles: &TwiddleTree<B>) -> &CircleEvaluation<B, BaseField, BitReversedOrder> {
         self.pair_cache.get_or_init(|| {
             let coeffs = match &self.coeffs {
@@ -156,13 +149,11 @@ impl<B: Backend> Poly<B> {
         })
     }
 
-    /// Whether the composition reads this column through [`Self::pair`] (it keeps less).
     pub fn wants_pair(&self) -> bool {
         let log_size = self.coefficients_log_size();
         self.evals.values.len() < 2usize << log_size && self.evals.domain.size() > 2usize << log_size
     }
 
-    /// Whether the column keeps stripes 0 and 1 for the composition.
     pub fn holds_stripe_pair(&self) -> bool {
         use crate::prover::backend::Column;
         self.pair_only
@@ -335,8 +326,6 @@ impl<B: Backend> ComponentProvers<'_, B> {
             .iter()
             .flatten()
             .any(|poly| poly.evals.values.len() < poly.evals.domain.size());
-        // Kept stripe pairs are the subdomain mode's domain for degree-2 constraints: read them
-        // (columns without one are extended, see `get_trace_columns`). Same composition polynomial.
         let pairs = trace.polys.iter().flatten().any(|poly| poly.holds_stripe_pair());
         let evaluation_mode = match (extend, pairs, EvaluationMode::infer(&components, log_blowup_factor)) {
             (false, _, mode) => mode,

@@ -102,6 +102,9 @@ impl InteractionClaimGenerator {
         // Sum logup terms in pairs: column `k` holds the lookups `2k` and `2k + 1`, all the columns
         // written in one pass over the rows.
         logup_gen.write_frac_cols(4, |col, row| {
+            if mults[2 * col][row].is_zero() && mults[2 * col + 1][row].is_zero() {
+                return (PackedQM31::zero(), PackedQM31::zero());
+            }
             let (column_0, column_1) = (column_0.packed_at(row), column_1.packed_at(row));
             let denom0: PackedQM31 =
                 common_lookup_elements.combine(&[relation_ids[2 * col], column_0, column_1]);

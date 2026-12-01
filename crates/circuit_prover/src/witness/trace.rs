@@ -40,7 +40,6 @@ fn interpolate_in_turn(
     interpolate_in_turn_pooled(columns, twiddles, &pool)
 }
 
-/// [`interpolate_in_turn`] through `pool`, which takes the evaluation buffers back for reuse.
 fn interpolate_in_turn_pooled(
     columns: Vec<CircleEvaluation<SimdBackend, BaseField, BitReversedOrder>>,
     twiddles: &TwiddleTree<SimdBackend>,
@@ -49,7 +48,6 @@ fn interpolate_in_turn_pooled(
     if !columns.first().is_some_and(|column| column.domain.log_size() > 16) {
         return SimdBackend::interpolate_columns(columns, twiddles);
     }
-    // Side by side: one column's transform leaves most workers idle.
     SimdBackend::interpolate_columns_pooled(columns, twiddles, pool)
 }
 

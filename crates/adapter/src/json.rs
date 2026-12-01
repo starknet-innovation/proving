@@ -12,7 +12,6 @@ use crate::ProverInput;
 use crate::memory::{EncodedMemoryValueId, Memory};
 use crate::opcodes::CasmStatesByOpcode;
 
-/// The prover input in `json`: the value of `serde_json::from_slice::<ProverInput>(json)`.
 pub fn prover_input_from_slice(json: &[u8]) -> serde_json::Result<ProverInput> {
     match split_parse(json) {
         Some(input) => Ok(input),
@@ -20,7 +19,6 @@ pub fn prover_input_from_slice(json: &[u8]) -> serde_json::Result<ProverInput> {
     }
 }
 
-/// The field that one large array is parsed into.
 enum Slot<'a> {
     Casm(&'a mut Vec<CasmState>),
     Ids(&'a mut Vec<EncodedMemoryValueId>),
@@ -40,7 +38,6 @@ impl Slot<'_> {
     }
 }
 
-// The casm-state fields of `CasmStatesByOpcode`, by their JSON keys.
 macro_rules! casm_fields {
     ($($field:ident),* $(,)?) => {
         const CASM_KEYS: &[&[u8]] = &[$(stringify!($field).as_bytes()),*];
@@ -62,15 +59,11 @@ casm_fields!(
     blake_compress_opcode, qm_31_add_mul_opcode,
 );
 
-/// The objects whose large arrays are parsed apart, by their keys from the document's root.
 const GROUPS: [&[&[u8]]; 2] = [&[b"state_transitions", b"casm_states_by_opcode"], &[b"memory"]];
 
-/// A large array: (is a memory table, key, value range).
 type Cut<'a> = (bool, &'a [u8], Range<usize>);
 
-/// The arrays of `found` that are parsed apart, in document order.
 fn large_arrays<'a>(json: &[u8], mut found: Vec<Cut<'a>>) -> Vec<Cut<'a>> {
-    // A key the struct does not have stays in the document, as in the one-piece parse.
     found.retain(|(is_memory, key, value)| {
         let known = if *is_memory {
             matches!(*key, b"address_to_id" | b"f252_values" | b"small_values")
@@ -83,9 +76,7 @@ fn large_arrays<'a>(json: &[u8], mut found: Vec<Cut<'a>>) -> Vec<Cut<'a>> {
     found
 }
 
-/// The split parse, or `None` when the document is not one it takes.
 fn split_parse(json: &[u8]) -> Option<ProverInput> {
-    // Find the arrays, with a fast search for the ends of flat ones (see `array_end`).
     let text = std::str::from_utf8(json).ok()?;
     let mut found = vec![];
     let end = walk(json, Some(text), skip_ws(json, 0), &mut vec![], &mut found)?;
@@ -94,7 +85,6 @@ fn split_parse(json: &[u8]) -> Option<ProverInput> {
     }
     let cuts = large_arrays(json, found);
 
-    // The rest of the document, each array written as `[]`.
     let cut_bytes: usize = cuts.iter().map(|(_, _, value)| value.len()).sum();
     let mut skeleton = Vec::with_capacity(json.len() - cut_bytes + 2 * cuts.len());
     let mut placeholders = Vec::with_capacity(cuts.len());
@@ -106,7 +96,6 @@ fn split_parse(json: &[u8]) -> Option<ProverInput> {
         at = value.end;
     }
     skeleton.extend_from_slice(&json[at..]);
-    // Walked again (brackets matched), each `[]` must be its key's value: each cut a whole value.
     let mut found = vec![];
     let end = walk(&skeleton, None, skip_ws(&skeleton, 0), &mut vec![], &mut found)?;
     if skip_ws(&skeleton, end) != skeleton.len()
@@ -133,14 +122,11 @@ fn split_parse(json: &[u8]) -> Option<ProverInput> {
         };
         tasks.push((slot, &json[value]));
     }
-    // A piece parses only when it is one whole array.
     tasks.sort_unstable_by_key(|(_, piece)| std::cmp::Reverse(piece.len()));
     tasks.into_par_iter().with_max_len(1).try_for_each(|(slot, piece)| slot.fill(piece)).ok()?;
     Some(input)
 }
 
-/// Walks the object at `b[i] == '{'` (at `path` from the root) to its end, descending on the way
-/// to a group and recording its members in `found`; with `text` (`b`), see `array_end`.
 fn walk<'a>(
     b: &'a [u8],
     text: Option<&str>,
@@ -191,8 +177,6 @@ fn walk<'a>(
     }
 }
 
-/// The end of the member value at `b[i] == '['`: a flat array's first `]` (fast) if a member or the
-/// object's end follows, else matched brackets. A wrong end leaves a piece that fails to parse.
 fn array_end(b: &[u8], text: &str, i: usize) -> Option<usize> {
     if b.get(skip_ws(b, i + 1)) != Some(&b'[') {
         if let Some(k) = text[i + 1..].find(']') {
@@ -218,7 +202,6 @@ fn skip_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// The end of the string that starts at `b[i] == '"'`.
 fn string_end(b: &[u8], mut i: usize) -> Option<usize> {
     i += 1;
     loop {
@@ -230,7 +213,6 @@ fn string_end(b: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-/// The end of the value at `b[i]` (brackets matched outside strings), checked by its parse.
 fn value_end(b: &[u8], i: usize) -> Option<usize> {
     match *b.get(i)? {
         b'{' | b'[' => {
@@ -265,8 +247,6 @@ fn value_end(b: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// A small document with every field of `ProverInput` (compact, pretty, reordered, with members
-/// the structs do not have) parses as in one piece; one this path declines parses in one piece.
 #[test]
 fn split_parse_matches_the_one_piece_parse() {
     let states = |n: usize| {
@@ -298,7 +278,6 @@ fn split_parse_matches_the_one_piece_parse() {
     same(&compact.replacen(r#""add_opcode":["#, r#""unknown_opcode":[[1],"]"],"add_opcode":["#, 1));
     same(&compact.replacen(r#""fp":100}"#, r#""fp":100,"note":"],\"x\"","list":[1,[2]]}"#, 3));
 
-    // Documents the split parse declines: each gives the one-piece parse's result.
     let declined = |doc: String| {
         assert!(split_parse(doc.as_bytes()).is_none());
         let via = prover_input_from_slice(doc.as_bytes()).map(|v| serde_json::to_vec(&v).unwrap());

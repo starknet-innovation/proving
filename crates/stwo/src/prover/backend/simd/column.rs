@@ -57,19 +57,13 @@ pub fn trim_heap() {
     trim_heap_now();
 }
 
-/// [`trim_heap`] even while trims are held.
 pub fn trim_heap_now() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     malloc_trim(0);
 }
 
-/// While set, [`trim_heap`] does nothing. The Cairo leg sits below the proof's peak, which the
-/// circuit leg sets, so the pages a trim would hand back there are only faulted in again by the
-/// next phase: the workload holds the trims through the Cairo leg and trims once after it
-/// (rukafe0x's held Cairo-leg trims, rgr1_f9aebe6c).
 static HOLD_TRIMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Holds (or releases) [`trim_heap`].
 pub fn hold_trims(hold: bool) {
     HOLD_TRIMS.store(hold, std::sync::atomic::Ordering::Relaxed);
 }
@@ -95,9 +89,6 @@ pub(crate) fn advise_pages<T>(data: &[T], populate: bool) {
     const MADV_HUGEPAGE: core::ffi::c_int = 14;
     const MADV_POPULATE_WRITE: core::ffi::c_int = 23;
     let (start, len) = whole_pages(data.as_ptr() as usize, std::mem::size_of_val(data));
-    // A block of the cache was advised when it was mapped (see `LargeBlockCache::alloc`), and
-    // nothing clears the advice: asking again would only take the mmap lock for writing, which
-    // stalls every other worker's page faults.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let advised = LIVE_ANONYMOUS_BLOCKS.contains(data.as_ptr() as usize);
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -106,6 +97,17 @@ pub(crate) fn advise_pages<T>(data: &[T], populate: bool) {
         advise_range(start, len, MADV_HUGEPAGE);
     }
     if populate {
+        #[cfg(feature = "parallel")]
+        if len >= 1 << 24 {
+            const HUGE: usize = 1 << 21;
+            let end = start + len;
+            let first = (start + HUGE) & !(HUGE - 1);
+            advise_range(start, first - start, MADV_POPULATE_WRITE);
+            (first..end).step_by(HUGE).collect::<Vec<_>>().into_par_iter().with_max_len(4).for_each(
+                |chunk| advise_range(chunk, HUGE.min(end - chunk), MADV_POPULATE_WRITE),
+            );
+            return;
+        }
         advise_range(start, len, MADV_POPULATE_WRITE);
     }
 }
@@ -120,9 +122,6 @@ pub(crate) fn release_pages<T>(spare: &[std::mem::MaybeUninit<T>]) {
     advise_range(start, len, MADV_DONTNEED);
 }
 
-/// Maps in the whole pages inside `[start, start + len)` (`MADV_POPULATE_WRITE`) without reading
-/// or writing them, so that a later write finds them resident. What the range holds does not
-/// change, so this may run while another thread writes into the range. A hint: a no-op off Linux.
 pub fn populate_range(start: usize, len: usize) {
     const PAGE: usize = 4096;
     const MADV_POPULATE_WRITE: core::ffi::c_int = 23;
@@ -1000,9 +999,6 @@ const LARGE_MAX_LOG: u32 = 40;
 const LARGE_CLASSES: usize = ((LARGE_MAX_LOG - LARGE_MIN_LOG) * 4) as usize + 1;
 /// Idle blocks a class can hold.
 const LARGE_SLOTS: usize = 128;
-/// The most pieces of the requested size a larger idle block is carved into (see
-/// `LargeBlocks::split`): enough for a phase's run of same-sized columns, while most of a much
-/// larger block stays whole for the classes above.
 const SPLIT_PIECES: usize = 16;
 /// The most the live blocks and the idle ones take together while a block is kept idle.
 static LARGE_IDLE_BUDGET: AtomicUsize = AtomicUsize::new(0);
@@ -1052,6 +1048,18 @@ impl LargeBlockCache {
         LARGE_IDLE_BUDGET.store(bytes, Ordering::Relaxed);
     }
 }
+pub fn release_idle_blocks_at_exit() {
+    #[cfg(all(target_os = "linux", feature = "parallel"))]
+    {
+        const MADV_DONTNEED: core::ffi::c_int = 4;
+        let mut blocks = vec![];
+        while let Some(block) = LARGE_BLOCKS.evict() {
+            blocks.push(block);
+        }
+        blocks.par_iter().for_each(|&(block, size)| advise_range(block, size, MADV_DONTNEED));
+    }
+}
+
 /// Blocks of 2 MiB and up start on a 2 MiB boundary, so transparent huge pages can back all of
 /// them.
 const HUGE_PAGE: usize = 1 << 21;
@@ -1147,9 +1155,6 @@ impl LargeBlocks {
         self.keep_ex(class, block, true)
     }
 
-    /// [`Self::keep`]; without `budgeted`, the block is kept whatever the budget (a piece of a
-    /// block that was idle under it a moment ago, see [`Self::split`]), as long as its class has
-    /// a free slot.
     fn keep_ex(&self, class: usize, block: usize, budgeted: bool) -> bool {
         let size = large_class_size(class);
         if self.idle.fetch_add(size, Ordering::Relaxed) + size + live_bytes()
@@ -1170,18 +1175,6 @@ impl LargeBlocks {
         false
     }
 
-    /// Serves a request of `class` whose own class is empty from an idle block of a larger class,
-    /// which is carved into pieces of the requested size: the first is returned, the others stay
-    /// idle in the requested class, and what is left (the block's size modulo the pieces, or
-    /// the part past [`SPLIT_PIECES`] pieces) stays idle in its own classes. The pages of every
-    /// piece are as resident as the block's were, so the request, and the next ones of its class,
-    /// are served without a fresh mapping and the page faults that follow one, while idle blocks
-    /// of other sizes sit in the cache: the interaction writers' columns are a quarter or an
-    /// eighth the size of the blocks the phases before them left idle, and a phase that asks for
-    /// a class the cache lacks asks for many of it. The largest idle block is carved first (the
-    /// block the budget would evict first); a block below twice the request is left alone. `None`
-    /// when no idle block is large enough. Where a block came from does not change the values
-    /// written into it.
     fn split(&self, class: usize) -> Option<usize> {
         let size = large_class_size(class);
         if self.idle.load(Ordering::Relaxed) < 2 * size {
@@ -1204,9 +1197,6 @@ impl LargeBlocks {
                     }
                 }
             }
-            // The rest, piece by piece from the largest: each piece is the value of the rest's
-            // three highest bits, which is a class size (the classes are the sizes of 1 MiB and
-            // up with at most three significant bits); a rest below 1 MiB is unmapped.
             let mut offset = block + pieces * size;
             let mut rest = big_size - pieces * size;
             while rest > 0 {
@@ -1275,8 +1265,6 @@ unsafe impl GlobalAlloc for LargeBlockCache {
             LIVE_ANONYMOUS_BLOCKS.register(block);
             return block as *mut u8;
         }
-        // A class with no idle block is served from a larger idle block, carved (see `split`),
-        // before anything is mapped fresh or evicted.
         if let Some(block) = LARGE_BLOCKS.split(class) {
             LARGE_LIVE.fetch_add(size, Ordering::Relaxed);
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1290,12 +1278,6 @@ unsafe impl GlobalAlloc for LargeBlockCache {
             munmap(block as *mut core::ffi::c_void, block_size);
         }
         let align = if size >= HUGE_PAGE { HUGE_PAGE } else { 1 };
-        // A block of 2 MiB and up is first mapped at its exact size: the kernel places an
-        // anonymous mapping of that size on a huge-page boundary itself (since 6.7, for sizes
-        // that are a whole number of huge pages), and the block is then one mmap instead of a
-        // longer mapping trimmed by one or two munmaps, each of which takes the mmap lock for
-        // writing while every other worker's page fault waits. A mapping that comes back
-        // unaligned is given back and the longer mapping is trimmed as before.
         let block = if align == HUGE_PAGE {
             let mapped = mmap(
                 std::ptr::null_mut(),
@@ -1336,7 +1318,6 @@ unsafe impl GlobalAlloc for LargeBlockCache {
                     return std::ptr::null_mut();
                 }
                 LARGE_LIVE.fetch_add(size, Ordering::Relaxed);
-                // Trim the mapping to the aligned block; the trimmed ends were never touched.
                 let start = mapped as usize;
                 let block = (start + align - 1) & !(align - 1);
                 if block > start {

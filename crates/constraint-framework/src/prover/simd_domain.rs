@@ -44,13 +44,9 @@ pub struct SimdDomainEvaluator<'a> {
     /// Base-field constraints not yet added to `row_res`, with their coefficient indices (see
     /// [`Self::flush_deferred`]).
     pub deferred: Vec<(VeryPackedBaseField, u32)>,
-    /// When not empty, [`coeff_columns`] of `random_coeff_powers`: secure-field constraints are
-    /// deferred too, as their four coordinates, and a deferred index is `4 * constraint + k`.
     pub coeff_columns: &'a [[BaseField; SECURE_EXTENSION_DEGREE]],
 }
 
-/// Per constraint and basis element `e_k` (`k` in `0..4`), the coordinates of `coeff * e_k`: a
-/// secure `∑ v_k * e_k` times `coeff` is `∑ v_k * (coeff * e_k)`, a sum of base field products.
 pub fn coeff_columns(random_coeff_powers: &[SecureField]) -> Vec<[BaseField; SECURE_EXTENSION_DEGREE]> {
     let one = BaseField::from(1);
     let zero = BaseField::from(0);
@@ -80,7 +76,6 @@ impl<'a> SimdDomainEvaluator<'a> {
         if self.deferred.is_empty() {
             return;
         }
-        // The products of a coordinate are summed exactly in 64-bit lanes and reduced once.
         let coords = self.row_res.into_very_packed_m31s();
         let deferred = &self.deferred;
         let coords: [VeryPackedBaseField; SECURE_EXTENSION_DEGREE] = std::array::from_fn(|j| {
@@ -352,10 +347,8 @@ fn combine_by_coordinates(
     let start = usize::from(!values.is_empty() && alpha_powers[0] == SecureField::from(BaseField::from(1)));
     let z = z.to_m31_array();
     VeryPackedSecureField::from_very_packed_m31s(std::array::from_fn(|j| {
-        // Summed exactly in 64-bit lanes and reduced once: the same field element.
         let init = if start == 1 && j == 0 { values[0] } else { VeryPackedBaseField::zero() };
         if values.len() <= start {
-            // No product: the value as it is (a raw `P` stays `P`, as before).
             return init - VeryPackedBaseField::broadcast(z[j]);
         }
         let mut acc = VeryPackedM31Dot::new(init);

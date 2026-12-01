@@ -43,6 +43,7 @@ impl ClaimGenerator {
             poseidon_round_keys_state,
             range_check_3_3_3_3_3_state,
         );
+        side_by_side! {
         for inputs in sub_component_inputs.cube_252 {
             add_inputs(cube_252_state, &inputs, n_active_rows, 0);
         }
@@ -51,6 +52,7 @@ impl ClaimGenerator {
         }
         for inputs in sub_component_inputs.range_check_3_3_3_3_3 {
             add_inputs(range_check_3_3_3_3_3_state, &inputs, n_active_rows, 0);
+        }
         }
 
         (trace, Claim { log_size }, InteractionClaimGenerator { log_size, lookup_data })

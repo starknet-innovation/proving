@@ -36,16 +36,13 @@ pub fn setup() -> Result<()> {
 /// Prove mode. `input` is the whole prepared input; `input[witness_start..]` is the
 /// `stwo_cairo_adapter::ProverInput` JSON. Writes the version-prefixed compressed proof to `out`.
 pub fn prove(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt], out: &mut impl Write) -> Result<()> {
-    // Before this: worker start and input read, outside the proof.
     eprintln!("pvfast-phase setup");
     // The proof runs on a worker of rayon's pool, so that its parallel steps start from inside
     // the pool instead of each being injected into it from this thread (the sequential steps,
     // the interaction writers among them, waited on every injection).
     // Freed large blocks wait for reuse while the live memory and the idle blocks take at most
-    // 3000 MiB (more only keeps idle blocks resident): phases reuse freed blocks, not fresh pages.
     #[cfg(unix)]
     stwo::prover::backend::simd::column::LargeBlockCache::set_idle_budget(3000 << 20);
-    // Stacks for the deep witness writers, so they run here (see `with_witness_stack`).
     use stwo_cairo_prover::witness::witness_stack::{WITNESS_STACK_SIZE, mark_witness_stack_thread};
     let pool = rayon::ThreadPoolBuilder::new()
         .stack_size(WITNESS_STACK_SIZE)
@@ -59,8 +56,6 @@ pub fn prove(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt], out
     Ok(())
 }
 
-/// Pre-faults `ranges` (`MADV_POPULATE_WRITE`, Linux only) in 2 MiB chunks, in writer order, until
-/// `done`. Never reads or writes the memory, so the writer may run beside it.
 fn populate_ahead(ranges: &[(usize, usize)], done: &std::sync::atomic::AtomicBool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -104,7 +99,6 @@ fn prove_to_bytes(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt]
     );
     let precomputes = precomputes?;
     eprintln!("pvfast-phase cairo_leg");
-    // Hold heap trims until the fill: the Cairo leg stays below the peak.
     #[cfg(unix)]
     stwo::prover::backend::simd::column::hold_trims(true);
     let prover_input: ProverInput = prover_input?;
@@ -145,7 +139,6 @@ fn prove_to_bytes(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt]
                         precomputes.preprocessed_circuit.n_vars,
                         &precomputes.preprocessed_circuit.gate_counts,
                     );
-                    // The fill is single-threaded: idle workers pre-fault its pages.
                     let ranges = context.reserved_ranges();
                     let done = std::sync::atomic::AtomicBool::new(false);
                     rayon::join(
@@ -165,14 +158,12 @@ fn prove_to_bytes(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt]
                     .0
                 },
                 || {
-                    // The single-threaded trim runs beside the pair evaluations.
                     rayon::join(
                         || {
                             #[cfg(unix)]
                             stwo::prover::backend::simd::column::trim_heap_now();
                         },
                         || {
-                            // Public columns: compute their `Poly::pair` beside the fill.
                             use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
                             let tree = &**precomputes.circuit_preprocessed_tree;
                             let twiddles: &stwo::prover::poly::twiddles::TwiddleTree<_> =
@@ -228,5 +219,9 @@ fn prove_to_bytes(input: Vec<u8>, witness_start: usize, output_preimage: &[Felt]
     let mut proof_bytes: Vec<u8> = vec![];
     proof_qm31s.serialize(&mut proof_bytes);
     let compressed = zstd::encode_all(&proof_bytes[..], 3)?;
+    std::mem::forget(proof_qm31s);
+    drop(precomputes);
+    #[cfg(unix)]
+    stwo::prover::backend::simd::column::release_idle_blocks_at_exit();
     Ok((Version::current().serialize().to_vec(), compressed))
 }

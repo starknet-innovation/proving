@@ -343,9 +343,6 @@ pub trait AddInputs {
     fn add_input(&self, input: &Self::InputType, _relation_index: usize);
 }
 
-/// Lookup tables (`range_check_*`, `verify_bitwise_xor_*`) count inputs with atomic increments in
-/// a parallel loop. Calls up to this size run on the caller's thread: split, they contend on the
-/// table and the writer waits on joins, running other writers' work, so its wave ends late.
 const MAX_IN_ORDER_PACKED_INPUTS: usize = 1 << 12;
 
 pub fn add_inputs<C, Packed, Unpacked>(
@@ -360,7 +357,6 @@ pub fn add_inputs<C, Packed, Unpacked>(
 {
     let full_packed_inputs = num_inputs / N_LANES;
     let full = &packed_inputs[..full_packed_inputs];
-    // A one-element parallel iterator is never split: same inputs, same order, on this thread.
     let name = std::any::type_name::<C>();
     if full.len() <= MAX_IN_ORDER_PACKED_INPUTS
         && (name.contains("::range_check_") || name.contains("::verify_bitwise_xor_"))

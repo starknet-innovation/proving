@@ -241,7 +241,6 @@ where
         if preprocessed_tree.commitment.layers.is_empty() {
             let (trace, tree) = rayon::join(write_trace, || {
                 let _span = span!(Level::INFO, "Compute preprocessed trace commitment").entered();
-                // Public tree: use the checked cache when the trace matches.
                 if let Some(tree) = crate::cairo_preprocessed_cache::cached_tree_for::<MC>(
                     preprocessed_trace.clone(),
                     prover_params.fri_config.log_blowup_factor,
@@ -326,7 +325,6 @@ where
     commitment_scheme.commit_tree(preprocessed_tree, channel);
 
     // Base trace.
-    // Keep stripe pairs for the composition (the Cairo leg is below the peak).
     commitment_scheme.keep_stripe_pair = true;
     stwo::prover::PHASE_LEG.store(0, std::sync::atomic::Ordering::Relaxed);
     stwo::prover::phase_marker("base_commit");
@@ -347,7 +345,6 @@ where
     // Each component's columns are interpolated in its writer's task as soon as it returns (the
     // same per-column interpolation `TreeBuilder::extend_evals` runs, in the same column order),
     // on the workers the slowest writers leave idle.
-    // Columns cycle through the interaction pool, so later writers reuse mapped pages.
     let span = span!(Level::INFO, "Write interaction trace").entered();
     let interaction_pool = stwo_constraint_framework::interaction_pool();
     let interpolate = |columns: Vec<CircleEvaluation<SimdBackend, BaseField, BitReversedOrder>>| {
